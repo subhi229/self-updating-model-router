@@ -10,7 +10,7 @@ Each reader has a 5 second timeout, and the results are cached for 15 minutes in
 | `codex` | yes | local Codex session logs | none |
 | `opencode-go` | with an API key | OpenCode Go usage endpoint | `opencode.ai` |
 | `cursor` | not yet | — | — |
-| `antigravity` | not yet | — | — |
+| `antigravity` (two pools) | with T3 Code's Antigravity sign-in | Antigravity quota summary | `googleapis.com` |
 
 ## claude
 
@@ -40,9 +40,25 @@ This endpoint is undocumented and may change. If it fails, Claude counts as neut
   4. the macOS Keychain item `opencode-go-api-key`
 - A 401 or 403 response means the key was rejected, and OpenCode Go is reported as `unknown`.
 
-## cursor and antigravity
+## antigravity
 
-There is no reader yet. Cursor exposes plan usage only to an authenticated client. Antigravity keeps local token counts but not quota or reset times. Pull requests are welcome.
+Antigravity meters two quota pools that don't draw on each other, each with a 5 hour and a weekly window. The router reads and balances them as two subscriptions:
+
+- `antigravity-gemini`: bucket ids `gemini-*`, used by routes whose model id starts with `gemini`.
+- `antigravity-claude-gpt`: bucket ids `3p-*`, used by every other Antigravity route (Claude, and GPT models if Antigravity offers them).
+
+`--exclude-subscription antigravity` skips both pools; a pool name skips only that pool.
+
+1. Finds T3 Code's newest Antigravity sign-in folder, `~/.t3/userdata/providers/antigravity/*/antigravity-acp/`.
+2. Uses the access token in `antigravity-oauth-token` while it has more than a minute left. Otherwise it gets a new one from `POST https://oauth2.googleapis.com/token` with the refresh token, client id and client secret in `acp_token.json`. The project id also comes from `acp_token.json`. Nothing is written back.
+3. Calls `POST <endpoint>/v1internal:retrieveUserQuotaSummary` with body `{"project": <project id>}` and `Authorization: Bearer <token>`. The endpoint is `https://daily-cloudcode-pa.googleapis.com` for consumer sign-ins (`auth_method` `consumer`), else `https://cloudcode-pa.googleapis.com`. For consumer accounts the other endpoint answers with full, unused buckets, so only one is called.
+4. Reads each bucket in `groups[].buckets[]` (and any top-level `buckets[]`): `bucketId`, `window` (`5h` or `weekly`), `remainingFraction` (0–1) and `resetTime` (ISO). Used = 1 − `remainingFraction`. A bucket without `resetTime` hasn't started, so it is read as a window starting now. Disabled buckets and other windows are skipped.
+
+No sign-in, a 401 or 403, or any other failure reports both pools as `unknown`. Only T3 Code's Antigravity sign-in is read. This endpoint is undocumented and may change.
+
+## cursor
+
+There is no reader yet. Cursor exposes plan usage only to an authenticated client. Pull requests are welcome.
 
 ## Adding a reader
 
@@ -51,4 +67,4 @@ Write a function `read_<name>(now) -> SubscriptionUsage` in `mrouter/usage_sourc
 - `window_seconds`
 - `resets_at` (epoch seconds)
 
-Register it in `_default_readers()`, and add a test with a fixture of made-up values.
+Register it in `_default_readers()`, and add a test with a fixture of made-up values. A subscription with several quota pools returns `{pool: SubscriptionUsage}` from one reader and lists its pools in `POOLS_OF`.

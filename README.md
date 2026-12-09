@@ -69,7 +69,7 @@ flowchart LR
 
 - **Premium models** (marked `premium` in `routes.json`, such as the most expensive frontier tier) are used only for critical work, or when you name them.
 - **Scarce models** (small quotas) are used only for hard and critical work.
-- **`--count N`** spreads N parallel subagents across different subscriptions.
+- **`--count N`** spreads N parallel subagents across different subscriptions. Antigravity's two quota pools count as two.
 - **`--council`** picks the top model from each of three vendors to review the same work.
 - **Named models skip ranking.** "Use Gemini" goes to the best-scoring Gemini you can reach. A named model that's unavailable stops the task rather than switching to another model.
 
@@ -98,7 +98,8 @@ For each subscription the router computes a **pace**: the fraction of the quota 
 | Claude | yes | your Claude Code login (Keychain on macOS, `~/.claude/.credentials.json` elsewhere) |
 | Codex | yes | local Codex session logs, no network |
 | OpenCode Go | with an API key | OpenCode's usage endpoint |
-| Cursor, Antigravity | not yet | counted as neutral (pace 1.0) |
+| Antigravity | yes, as two pools | T3 Code's Antigravity sign-in. Gemini models and Claude/GPT models have separate quotas, so they are balanced separately as `antigravity-gemini` and `antigravity-claude-gpt` |
+| Cursor | not yet | counted as neutral (pace 1.0) |
 
 Details and how to add a reader: [docs/usage-sources.md](docs/usage-sources.md).
 
@@ -223,20 +224,21 @@ Routing: coding/hard → GPT-6.2 Astra via codex (gpt-6.2-astra) options {"reaso
 
 ```console
 $ python3 pick.py --type legal --difficulty hard --env t3
-legal/hard → Gemini 4 Neon via antigravity (gemini-4-neon) options {"thought_level": "high"} — score 71 (capabilities); top score; antigravity pace 1.00 (unknown)
+legal/hard → Gemini 4 Neon via antigravity (gemini-4-neon) options {"thought_level": "high"} — score 71 (capabilities); top score; antigravity-gemini pace 0.60
 alternates: Claude Opus 5.5 via claudeAgent; GPT-6.2 Astra via codex
 
 $ python3 pick.py --type analysis --difficulty hard --council
 analysis/hard → Claude Opus 5.5 via claudeAgent (claude-opus-5-5) options {"fastMode": false, "effort": "high"} — score 68 (capabilities); top anthropic score; claude pace 0.80
 analysis/hard → GPT-6.2 Astra via codex (gpt-6.2-astra) options {"reasoningEffort": "high"} — score 70 (capabilities); top openai score; codex pace 0.45
-analysis/hard → Gemini 4 Neon via antigravity (gemini-4-neon) options {"thought_level": "high"} — score 71 (capabilities); top google score; antigravity pace 1.00 (unknown)
+analysis/hard → Gemini 4 Neon via antigravity (gemini-4-neon) options {"thought_level": "high"} — score 71 (capabilities); top google score; antigravity-gemini pace 0.60
 
 $ python3 usage.py
-claude      ok       pace 0.80  5h 10% (resets 2026-12-09)  weekly 40% (resets 2026-12-12)
-codex       ok       pace 0.45  weekly 15% (resets 2026-12-14)
-cursor      unknown  not supported: needs Cursor token
-opencode-go unknown  no OpenCode Go API key
-antigravity unknown  not supported: no quota source
+claude                 ok       pace 0.80  5h 10% (resets 2026-12-09)  weekly 40% (resets 2026-12-12)
+codex                  ok       pace 0.45  weekly 15% (resets 2026-12-14)
+cursor                 unknown  not supported: needs Cursor token
+opencode-go            unknown  no OpenCode Go API key
+antigravity-gemini     ok       pace 0.60  5h 20% (resets 2026-12-09)  weekly 25% (resets 2026-12-14)
+antigravity-claude-gpt ok       pace 0.10  5h 0% (resets 2026-12-10)  weekly 5% (resets 2026-12-12)
 ```
 
 ## Command reference
@@ -253,7 +255,7 @@ antigravity unknown  not supported: no quota source
 | `--model NAME` | a named model: key, family (`Gemini`), model id, or `provider:model` |
 | `--vision` | must see images |
 | `--min-context TOKENS` | needs a large context window |
-| `--exclude-subscription S` | skip `claude`, `codex`, `cursor`, `opencode-go` or `antigravity` |
+| `--exclude-subscription S` | skip `claude`, `codex`, `cursor`, `opencode-go`, `antigravity` (both pools), `antigravity-gemini` or `antigravity-claude-gpt` |
 | `--json` | machine-readable output |
 | `--no-auto-refresh` | never fetch scores during this pick (or set `MODEL_ROUTER_NO_AUTO_REFRESH=1`) |
 
@@ -315,6 +317,8 @@ Exit codes:
 | `artificialanalysis.ai` | refresh: 4 requests, about weekly | your AA API key |
 | `api.anthropic.com` | usage check, cached 15 min, only if you route to Claude | your Claude Code login token, read locally |
 | `opencode.ai` | usage check, only if you route to OpenCode Go and a key is found | that key, from OpenCode's `auth.json`, `OPENCODE_API_KEY`, T3 Code's settings or the Keychain |
+| `daily-cloudcode-pa.googleapis.com` (consumer sign-ins) or `cloudcode-pa.googleapis.com` | usage check, only if you route to Antigravity and T3 Code is signed in to it | the access token and project id from T3 Code's Antigravity sign-in files |
+| `oauth2.googleapis.com` | only when that access token has expired | the sign-in's refresh token, to get a new access token (nothing is written back) |
 
 - Nothing else is contacted, and there is no telemetry. Usage is read only for subscriptions that have working routes in your `routes.json`.
 - Codex usage is read from local files.

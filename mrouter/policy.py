@@ -6,7 +6,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .aa import AAModel
 from .pace import NEUTRAL_PACE, SubscriptionUsage, near_limit, subscription_pace
-from .routes import LEVELS, ModelEntry, Route, Routes, options_for, subscription_of
+from .routes import LEVELS, ModelEntry, Route, Routes, options_for, pool_of, subscription_of
 from .scoring import TaskType, elo_range, task_score
 
 DIFFICULTIES = ("quick", "routine", "hard", "critical")
@@ -38,6 +38,7 @@ class Pick:
     usage_status: str
     score: Optional[float]
     reason: str
+    # `subscription` holds the usage pool: the subscription, or an Antigravity pool (`pool_of`).
 
 
 @dataclass
@@ -80,7 +81,7 @@ def ok_routes(model: ModelEntry, env: str, exclude_subscriptions: Sequence[str] 
     return [r for r in model.routes
             if r.status == "ok"
             and (only is None or r.provider == only)
-            and subscription_of(r) not in exclude_subscriptions]
+            and not {subscription_of(r), pool_of(r)} & set(exclude_subscriptions)]
 
 
 def best_route(model: ModelEntry, level: str, env: str, usage: Dict[str, SubscriptionUsage], now: float,
@@ -88,11 +89,11 @@ def best_route(model: ModelEntry, level: str, env: str, usage: Dict[str, Subscri
     ok = ok_routes(model, env, exclude_subscriptions)
     need = LEVELS.index(level)
     routes = [r for r in ok if LEVELS.index(r.max_level) >= need] or ok
-    routes = [r for r in routes if not _usage_of(usage, subscription_of(r), now)[2]] or routes
+    routes = [r for r in routes if not _usage_of(usage, pool_of(r), now)[2]] or routes
     if not routes:
         return None
     # min() keeps the first of equal paces, so ties fall to catalog order.
-    return min(routes, key=lambda r: _usage_of(usage, subscription_of(r), now)[0])
+    return min(routes, key=lambda r: _usage_of(usage, pool_of(r), now)[0])
 
 
 def eligible(task: TaskType, difficulty: str, routes: Routes, aa_by_key: Dict[str, AAModel], env: str, *,
@@ -124,7 +125,7 @@ def _route_all(candidates: List[Candidate], level: str, env: str, usage: Dict[st
         r = best_route(c.model, level, env, usage, now, exclude_subscriptions)
         if r is None:
             continue
-        sub = subscription_of(r)
+        sub = pool_of(r)
         pace, status, near = _usage_of(usage, sub, now)
         out.append(_Routed(c, i, r, sub, pace, status, near))
     return out
@@ -299,7 +300,7 @@ def named_pick(routes: Routes, key: str, difficulty: str, env: str, usage: Dict[
         if provider is not None and not reason.startswith(provider):
             reason = f"{provider}: {reason}"
         raise LookupError(f"named model unavailable: {model.name} ({reason})")
-    sub = subscription_of(route)
+    sub = pool_of(route)
     pace, status, _ = _usage_of(usage, sub, now)
     unknown = " (unknown)" if status != "ok" else ""
     return Pick(model.key, model.name, route.provider, route.model, options_for(route, level), sub, pace,

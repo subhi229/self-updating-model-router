@@ -6,6 +6,7 @@ import tempfile
 import time
 import unittest
 import urllib.error
+import urllib.parse
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -185,12 +186,133 @@ class ClaudeTest(unittest.TestCase):
         self.assertNotIn("fake-token", u.detail)
 
 
-class UnsupportedTest(unittest.TestCase):
-    def test_antigravity_unsupported(self):
-        u = us.read_antigravity(1.0)
-        self.assertEqual(u.status, "unknown")
-        self.assertTrue(u.detail.startswith("not supported:"))
+AG_POOLS = {"antigravity-gemini", "antigravity-claude-gpt"}
+AG_SUMMARY_URL = "https://daily-cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary"
 
+
+def never_called(*a, **k):
+    raise AssertionError("no network call expected")
+
+
+class AntigravityTest(unittest.TestCase):
+    NOW = us._parse_iso("2026-12-09T19:09:00Z")
+
+    def _read(self, body, token=("fake-tok", "fake-proj", "consumer"), seen=None):
+        def opener(req, timeout=None):
+            if seen is not None:
+                seen.append(req)
+            return FakeResp(body if isinstance(body, bytes) else json.dumps(body).encode())
+        return us.read_antigravity(self.NOW, token_lookup=lambda now: token, opener=opener)
+
+    def test_fixture_splits_gemini_and_claude_gpt_pools(self):
+        seen = []
+        r = self._read((FIX / "antigravity-quota-summary.json").read_bytes(), seen=seen)
+        self.assertEqual(set(r), AG_POOLS)
+        self.assertEqual({u.status for u in r.values()}, {"ok"})
+        gem = {w.name: w for w in r["antigravity-gemini"].windows}
+        self.assertAlmostEqual(gem["5h"].used_fraction, 0.6, places=6)
+        self.assertEqual(gem["5h"].window_seconds, 300 * 60)
+        self.assertEqual(gem["5h"].resets_at, us._parse_iso("2026-12-09T22:30:00Z"))
+        self.assertAlmostEqual(gem["weekly"].used_fraction, 0.25, places=6)
+        self.assertEqual(gem["weekly"].window_seconds, 10080 * 60)
+        third = {w.name: w for w in r["antigravity-claude-gpt"].windows}
+        self.assertAlmostEqual(third["weekly"].used_fraction, 0.05, places=6)
+        self.assertEqual(third["weekly"].resets_at, us._parse_iso("2026-12-12T10:00:00Z"))
+        self.assertEqual(third["5h"].resets_at, self.NOW + 300 * 60)  # not started: no reset time sent
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0].full_url, AG_SUMMARY_URL)
+        self.assertEqual(seen[0].get_header("Authorization"), "Bearer fake-tok")
+        self.assertEqual(json.loads(seen[0].data), {"project": "fake-proj"})
+
+    def test_non_consumer_account_uses_prod_endpoint(self):
+        seen = []
+        self._read({"groups": []}, token=("t", None, "business"), seen=seen)
+        self.assertEqual(seen[0].full_url,
+                         "https://cloudcode-pa.googleapis.com/v1internal:retrieveUserQuotaSummary")
+        self.assertEqual(json.loads(seen[0].data), {})
+
+    def test_top_level_buckets_without_groups(self):
+        r = self._read({"buckets": [{"bucketId": "3p-weekly", "window": "weekly", "remainingFraction": 0.25,
+                                     "resetTime": "2026-12-13T14:06:07Z"}]})
+        self.assertEqual(r["antigravity-claude-gpt"].status, "ok")
+        self.assertAlmostEqual(r["antigravity-claude-gpt"].windows[0].used_fraction, 0.75)
+        self.assertEqual(r["antigravity-gemini"].status, "unknown")
+
+    def test_disabled_unknown_and_incomplete_buckets_skipped(self):
+        r = self._read({"groups": [{"buckets": [
+            {"bucketId": "gemini-5h", "window": "5h", "remainingFraction": 0.5,
+             "resetTime": "2026-12-09T22:00:00Z", "disabled": True},
+            {"bucketId": "gemini-daily", "window": "daily", "remainingFraction": 0.5},
+            {"bucketId": "gemini-weekly", "window": "weekly"},
+            {"bucketId": "image-5h", "window": "5h", "remainingFraction": 0.1}]}]})
+        for pool in AG_POOLS:
+            self.assertEqual((r[pool].status, r[pool].detail), ("unknown", "no quota data for this pool"))
+
+    def test_no_signin(self):
+        r = us.read_antigravity(self.NOW, token_lookup=lambda now: None, opener=never_called)
+        for pool in AG_POOLS:
+            self.assertEqual((r[pool].status, r[pool].detail), ("unknown", "no Antigravity sign-in"))
+
+    def test_rejected_signin(self):
+        def opener(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 401, "no", {}, None)
+        r = us.read_antigravity(self.NOW, token_lookup=lambda now: ("t", None, "consumer"), opener=opener)
+        for pool in AG_POOLS:
+            self.assertEqual((r[pool].status, r[pool].detail), ("unknown", "Antigravity sign-in rejected"))
+
+    def test_error_detail_has_no_token(self):
+        def opener(req, timeout=None):
+            raise OSError("fake-tok")
+        r = us.read_antigravity(self.NOW, token_lookup=lambda now: ("fake-tok", None, "consumer"), opener=opener)
+        for pool in AG_POOLS:
+            self.assertEqual(r[pool].status, "unknown")
+            self.assertNotIn("fake-tok", r[pool].detail)
+
+
+class AntigravityTokenTest(unittest.TestCase):
+    NOW = us._parse_iso("2026-12-09T19:00:00Z")
+
+    def _profile(self, d, cli_expiry=None, acp=True):
+        p = Path(d) / "antigravity-acp"
+        p.mkdir()
+        if cli_expiry:
+            (p / "antigravity-oauth-token").write_text(json.dumps(
+                {"token": {"access_token": "cli-tok", "refresh_token": "r", "expiry": cli_expiry},
+                 "auth_method": "consumer"}))
+        if acp:
+            (p / "acp_token.json").write_text(json.dumps(
+                {"client_id": "cid", "client_secret": "cs", "refresh_token": "rt", "project_id": "proj"}))
+        return p
+
+    def test_unexpired_cli_token_needs_no_network(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self._profile(d, cli_expiry="2026-12-09T22:48:30.871333+03:00")  # 19:48Z
+            self.assertEqual(us.find_antigravity_token(p, self.NOW, opener=never_called),
+                             ("cli-tok", "proj", "consumer"))
+
+    def test_expired_cli_token_refreshes_from_acp_token(self):
+        seen = []
+
+        def opener(req, timeout=None):
+            seen.append(req)
+            return FakeResp(json.dumps({"access_token": "new-tok", "expires_in": 3599}).encode())
+        with tempfile.TemporaryDirectory() as d:
+            p = self._profile(d, cli_expiry="2026-12-09T18:59:30Z")
+            self.assertEqual(us.find_antigravity_token(p, self.NOW, opener=opener),
+                             ("new-tok", "proj", "consumer"))
+        self.assertEqual(seen[0].full_url, "https://oauth2.googleapis.com/token")
+        form = dict(urllib.parse.parse_qsl(seen[0].data.decode()))
+        self.assertEqual(form, {"client_id": "cid", "client_secret": "cs", "refresh_token": "rt",
+                                "grant_type": "refresh_token"})
+
+    def test_no_signin_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = self._profile(d, acp=False)
+            self.assertIsNone(us.find_antigravity_token(p, self.NOW, opener=never_called))
+        self.assertIsNone(us.find_antigravity_token(None, self.NOW, opener=never_called))
+
+
+class UnsupportedTest(unittest.TestCase):
     def test_cursor_unsupported(self):
         u = us.read_cursor(1.0)
         self.assertEqual(u.status, "unknown")
@@ -224,6 +346,19 @@ class ReadAllTest(unittest.TestCase):
             got = us.cached_usage(p, 1020.0, reader=reader, only={"claude", "codex"})
             self.assertEqual((set(got), len(calls)), ({"claude", "codex"}, 2))
 
+    def test_cached_usage_serves_a_subscriptions_pools_from_the_cache(self):
+        calls = []
+
+        def reader(now, only=None):
+            calls.append(only)
+            return {p: SubscriptionUsage(p, "ok", [], "", now) for p in us.POOLS_OF["antigravity"]}
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "usage.json"
+            for t in (1000.0, 1010.0):
+                got = us.cached_usage(p, t, reader=reader, only={"antigravity"})
+                self.assertEqual(set(got), set(us.POOLS_OF["antigravity"]))
+            self.assertEqual(calls, [{"antigravity"}])  # second call served from the cache
+
     def test_read_all_isolates_failures(self):
         def boom(now):
             raise RuntimeError("bad")
@@ -235,6 +370,20 @@ class ReadAllTest(unittest.TestCase):
         self.assertLess(time.time() - t0, 7)
         self.assertEqual([r[k].status for k in ("claude", "codex", "cursor")],
                          ["unknown", "unknown", "ok"])
+
+    def test_read_all_expands_antigravity_pools(self):
+        def ag(now):
+            return {p: ok(p)(now) for p in AG_POOLS}
+        r = us.read_all(1.0, readers={"antigravity": ag, "codex": ok("codex")})
+        self.assertEqual(set(r), AG_POOLS | {"codex"})
+        self.assertEqual({u.status for u in r.values()}, {"ok"})
+
+    def test_failed_antigravity_reader_marks_both_pools_unknown(self):
+        def boom(now):
+            raise RuntimeError("bad")
+        r = us.read_all(1.0, readers={"antigravity": boom})
+        self.assertEqual(set(r), AG_POOLS)
+        self.assertEqual({u.status for u in r.values()}, {"unknown"})
 
 
 class CacheTest(unittest.TestCase):

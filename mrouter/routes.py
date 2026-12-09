@@ -72,6 +72,17 @@ def routed_subscriptions(routes: Routes) -> set:
     return {subscription_of(r) for m in routes.models for r in m.routes if r.status == "ok"}
 
 
+# Antigravity meters Gemini models and third-party (Claude, GPT) models in separate quota pools.
+ANTIGRAVITY_POOLS = ("antigravity-gemini", "antigravity-claude-gpt")
+
+
+def pool_of(route: Route) -> str:
+    """The usage pool a route draws from: its subscription, or the Antigravity pool for its model family."""
+    if route.provider == "antigravity":
+        return ANTIGRAVITY_POOLS[0] if route.model.startswith("gemini") else ANTIGRAVITY_POOLS[1]
+    return subscription_of(route)
+
+
 def options_for(route: Route, level: str) -> Dict[str, Any]:
     opts = dict(route.fixed_options)
     if route.effort_option:
