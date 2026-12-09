@@ -1,0 +1,123 @@
+---
+name: model-router
+description: Use when about to start a subagent, delegate_task child, council, swarm or parallel fan-out and choose its model or effort level; when the user asks which model or effort to use for a task; when the user says "refresh the router" or "set up the model router"; or when the user invokes $model-router.
+---
+
+# Model Router
+
+Picks model, route and effort for delegated work from Artificial Analysis scores and live subscription usage.
+
+Paths below assume the standard install, `~/.agents/skills/model-router`. If this skill loaded from another folder, use that folder instead.
+
+## Scope
+
+- **Covered:** general-purpose subagents and `delegate_task` children whose model and effort you choose, including councils and fan-outs.
+- **Not covered (don't route):** typed agents whose definition sets their model or tools (for example Explore, Plan or code reviewers); skills that name a model on purpose; your own main session. Models the user names skip ranking (`--model`).
+- **Pinging or checking all models** is not routed: run step 3 of "Refresh the router", without `pick.py`.
+
+## Classify
+
+One line, for example `Classify: analysis/hard`.
+
+| `--type` | Example |
+|---|---|
+| `coding` | app features, bug fixes |
+| `research` | market, competitor and product research |
+| `science` | chemistry, biology, engineering maths |
+| `writing` | emails, proposals, docs |
+| `analysis` | budgets, pricing, deals, strategy |
+| `legal` | contracts, terms, policies |
+| `long-docs` | large PDFs and spreadsheets |
+| `visual` | screenshots, UI review |
+| `quick` | file moves, formatting, extraction |
+
+A task fitting two types takes the more specialised one (`science`, `legal`, `visual`, `long-docs`). Reviewers and councils use the type of the work under review.
+
+| `--difficulty` | Means |
+|---|---|
+| `quick` | mechanical, no judgement |
+| `routine` | clear instructions, low stakes, easy to check; includes routine correspondence (vendor emails, internal notes, follow-ups) |
+| `hard` | output for customers or management, commits money or legal terms, or needs multi-step judgement (ambiguous or cross-file work, research) |
+| `critical` | high stakes, irreversible, or already failed once at hard |
+
+When unsure, pick the higher level.
+
+## Pick
+
+```
+python3 ~/.agents/skills/model-router/pick.py --type TYPE --difficulty LEVEL --env HOST [--count N] [--council] [--vision] [--min-context TOKENS] [--json]
+```
+
+- `--env HOST`: where the delegate will run. `t3` (default; T3 Code reaches every provider), `claude-code` (Claude Code's Agent tool: Claude models only), or `codex`, `cursor`, `opencode`, `antigravity` to keep to that host's own models.
+- `--count N`: N parallel delegates, spread across subscriptions.
+- `--council`: council review; three vendors' top models at hard (high effort, no premium models). With `--difficulty critical` the council runs at critical (max effort, premium allowed). Pick lines show the difficulty used.
+- `--vision`: the delegate must see images (always for `visual`).
+- `--min-context TOKENS`: large input; about 700 tokens per page.
+- `--model NAME`: a model the user named, as a `routes.json` key (`opus-5.5`), family or name part (`Gemini`: the family's top scorer) or provider model id (`claude-opus-5-5`). `PROVIDER:MODEL` (`antigravity:claude-opus-5-5`; `claude` and `chatgpt` work as providers too) uses only that provider's route. Keep `--type` and `--difficulty` (sets effort).
+- `--exclude-subscription S`: skip `claude`, `codex`, `cursor`, `opencode-go` or `antigravity`; ignored with `--model`.
+
+If the saved scores are 7 or more days old, `pick.py` fetches fresh ones first (one stderr line says so). Each pick prints `TYPE/LEVEL → MODEL via PROVIDER (MODEL_ID) options {…} — reason`, then `alternates:` and `warning:` lines.
+
+Exit codes:
+- **3** `named model unavailable: …` → tell the user, stop, never substitute. `named model ambiguous: Q matches A, B, …` → ask the user which one, listing the matches. Never switch model family.
+- **4** no AA data → Fallback.
+- **5** no eligible candidates → Fallback, unless `--vision`, `--min-context` or `--exclude-subscription` was used: then tell the user no model meets those filters and report the task blocked.
+- **6** not set up → run Setup, or tell the user to say "set up the model router".
+
+Old-data or synthetic-data warning: tell the user, suggest "refresh the router", don't block. Unknown usage is neutral.
+
+## Act
+
+- **T3 Code:** `delegate_task` with `target: {providerInstanceId: PROVIDER, model: MODEL_ID, options: OPTIONS}` copied exactly. For a `claudeAgent` pick you may use the native Agent tool instead (next bullet).
+- **Claude Code (`--env claude-code`):** Agent tool (general-purpose, not fork) with `model` set to the alias for MODEL_ID (`claude-opus-5-5` → `opus`, `claude-sonnet-5-5` → `sonnet`, `claude-haiku-5-5` → `haiku`, `claude-fable-5-2` → `fable`) and `effort` from options.
+- **Other hosts:** start the subagent with your host's own tool, passing MODEL_ID and the effort option if it accepts them. If it can't set a subagent's model, show the user the pick line and ask how to proceed.
+- One delegate per pick line.
+
+## Announce
+
+Before delegating, print each pick line verbatim as one line, prefixed `Routing: `.
+
+## On failure
+
+1. Retry once one effort step up: rerun with `--model MODEL --difficulty NEXT_LEVEL`. Skip on rate-limit or quota errors, or at critical.
+2. If the user named the model: stop and report the task blocked. Never move to an alternate.
+3. Otherwise rerun the original command with `--exclude-subscription` set to the failed pick's subscription (`--json` field `subscription`) and use its first pick. Exit 5 here means blocked.
+4. Then report the task blocked.
+
+Always tell the user about any spillover.
+
+## Fallback
+
+If `pick.py` fails, except exit 3, exit 6 and exit 5 with filter flags: use the matching `## Picks` row of `scorecard.md` (T3 or Plain Claude Code column) with the route's `model` and effort option from `routes.json`, and say "usage not checked". After exit 4, suggest "refresh the router".
+
+## Setup
+
+Run on "set up the model router" or after exit 6. Repeat `python3 ~/.agents/skills/model-router/setup_router.py check` between steps; stop when it prints `ready`.
+
+1. **No Artificial Analysis key:** ask the user to create a free key at https://artificialanalysis.ai/api-key-management-redirect and store it with one of the commands in the README's Setup section. Never ask for the key in chat. If your host has a private secret prompt that delivers a file (T3 Code: `request_secret` with `delivery: "file"`), use it and copy the file to `~/.config/model-router/aa-api-key` (or `$XDG_CONFIG_HOME/model-router/aa-api-key` when that is set) with mode 600.
+2. **No `routes.json`:** `python3 ~/.agents/skills/model-router/setup_router.py init --providers P …` with the providers this host can reach. T3 Code: those `orchestrator_capabilities` lists (`claudeAgent`, `codex`, `cursor`, `opencode`, `antigravity`). Claude Code: `claudeAgent`. Codex, Cursor, OpenCode, Antigravity: its own provider. Ask the user only if unclear.
+3. **Ping:** `python3 ~/.agents/skills/model-router/setup_router.py list --status unchecked --json`. Ping every row at its `ping_options`, in parallel batches of about 10 (T3 Code: `delegate_task`; Claude Code: Agent tool as in Act, effort `low`), task: `Connectivity check. Reply with exactly one line: PONG followed by the model name you are running as. Do not use any tools and do not read or write any files.` Wait for completion notifications; don't poll. Record each result: `python3 ~/.agents/skills/model-router/setup_router.py mark PROVIDER MODEL ok`, or `failed --note "ERROR"`. If the host can't start subagents on a provider, mark that provider's routes `ok` only when the user confirms the subscription.
+4. **Scores:** `python3 ~/.agents/skills/model-router/refresh.py` (4 Artificial Analysis requests).
+5. **Usage:** `python3 ~/.agents/skills/model-router/usage.py --refresh`.
+6. Show `check`, the usage table and one sample pick (`pick.py --type coding --difficulty hard --env HOST`). Mention that picks refresh old scores by themselves; offer a weekly "refresh the router" (T3 Code: `schedule_task`; elsewhere a cron job running `refresh.py`).
+
+## Refresh the router
+
+1. `python3 ~/.agents/skills/model-router/refresh.py`. Exit 2 (no AA key), 3 (AA error, or AA data with no scorable models; nothing is written) or 6 (not set up): report it, continue.
+2. T3 Code: diff `orchestrator_capabilities` (each provider) against `routes.json`: new and removed models, changed effort values. List new models as "unmapped" with a suggested entry (copy its shape from `routes.example.json`); don't add them.
+3. Ping every route in `routes.json` (any status, except never-route items) as in Setup step 3. Record results with `python3 ~/.agents/skills/model-router/setup_router.py mark`; a `blocked` route stays `blocked` if it fails the same way.
+4. Rerun step 1 with `--input ~/.agents/skills/model-router/data/aa-latest.json` (no AA request) so the scorecard shows the new statuses.
+5. Run `python3 ~/.agents/skills/model-router/usage.py --refresh`, then summarise: pick changes (`changelog.md`), new or failing models, the usage table, actions for the user.
+
+## Rules
+
+- Never route: Cursor `default` (Auto), Antigravity `gemini-pro-orchestrator*`, Codex `reasoningEffort: "ultra"`, Claude `effort: "ultrathink"` or `ultracode: true`, `fastMode: true`, any `opencode/` (pay-as-you-go) model, free or `*-contributor*` models.
+- Never change account settings.
+- Artificial Analysis data is for the user's own use: credit "Artificial Analysis (artificialanalysis.ai)" when showing scores, and never publish `scorecard.md`, `changelog.md` or `data/`.
+
+## Called directly (`$model-router …`)
+
+- **No arguments, or `status`:** run `python3 ~/.agents/skills/model-router/usage.py`; show its table, the scorecard date (`Scores:` line) and the `## Picks` table from `scorecard.md`. Don't delegate. Exit 6 or no scorecard: offer Setup.
+- **With a task:** classify, run `pick.py` and `usage.py`, show the pick line, alternates and usage table, then ask whether to delegate. If the request says to run it ("…and do it"), delegate straight away.
+- **`refresh`:** run "Refresh the router".
+- **`setup`:** run Setup.

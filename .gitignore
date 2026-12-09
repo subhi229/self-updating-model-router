@@ -1,0 +1,9 @@
+# Your own catalog, rankings and usage stay on your machine
+routes.json
+data/
+scorecard.md
+changelog.md
+
+__pycache__/
+*.pyc
+.DS_Store

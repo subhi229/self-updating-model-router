@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""Pick a model for delegated work. Usage: pick.py --type T --difficulty D [options]
+Exit codes: 0 ok, 3 named model unavailable or ambiguous, 4 no AA data, 5 no eligible candidates, 6 not set up."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+from mrouter.aa import parse_models  # noqa: E402
+from mrouter.pace import subscription_pace  # noqa: E402
+from mrouter.policy import (DIFFICULTIES, ENVS, choose, council, council_difficulty, eligible,  # noqa: E402
+                            match_aa, named_pick, ok_routes)
+from mrouter.routes import load_routes, routed_subscriptions, subscription_of  # noqa: E402
+from mrouter.scoring import TASK_TYPES  # noqa: E402
+from mrouter.usage_sources import SUBSCRIPTIONS, _from_dict, cached_usage  # noqa: E402
+
+STALE_DAYS = 14
+AUTO_REFRESH_DAYS = 7  # older saved scores are re-fetched before picking (4 AA requests)
+AUTO_REFRESH_RETRY_S = 6 * 3600  # after an attempt, wait this long before trying again
+NOT_SET_UP = 'not set up: no routes.json. Say "set up the model router" or see README, Setup.'
+
+
+def finish(code):
+    sys.stdout.flush()
+    sys.stderr.flush()
+    os._exit(code)  # do not wait on hung usage-reader threads
+
+
+def fail(code, msg):
+    print(msg, file=sys.stderr)
+    finish(code)
+
+
+def load_usage(root, now_arg, only):
+    path = root / "data" / "usage.json"
+    if now_arg is None:
+        return cached_usage(path, time.time(), only=only)
+    try:  # tests: use the cache as-is, never refresh
+        return {k: _from_dict(v) for k, v in json.loads(path.read_text())["usage"].items()}
+    except Exception:
+        return {}
+
+
+def data_age_days(raw, now):
+    """Whole days since the saved AA data was fetched, or None when the date is missing."""
+    try:
+        fetched = datetime.strptime(str(raw.get("fetched_at", ""))[:10], "%Y-%m-%d")
+    except ValueError:
+        return None
+    return int((now - fetched.replace(tzinfo=timezone.utc).timestamp()) // 86400)
+
+
+def auto_refresh(root, now):
+    """Run refresh.py once when saved scores are missing or old; at most one attempt per AUTO_REFRESH_RETRY_S.
+    Returns True when fresh data was written."""
+    marker = root / "data" / ".last-auto-refresh"
+    try:
+        if now - marker.stat().st_mtime < AUTO_REFRESH_RETRY_S:
+            return False
+    except OSError:
+        pass
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch()
+        r = subprocess.run([sys.executable, str(ROOT / "refresh.py"), "--root", str(root)],
+                           capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0
+
+
+def positive_int(text):
+    try:
+        n = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError("not an integer: %r" % text)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more: %d" % n)
+    return n
+
+
+def text_line(p, task, difficulty):
+    return "%s/%s → %s via %s (%s) options %s — %s" % (
+        task, difficulty, p.model_name, p.provider, p.t3_model, json.dumps(p.options), p.reason)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--type", required=True, choices=list(TASK_TYPES))
+    ap.add_argument("--difficulty", required=True, choices=list(DIFFICULTIES))
+    ap.add_argument("--count", type=positive_int, default=1)
+    ap.add_argument("--council", action="store_true")
+    ap.add_argument("--model")
+    ap.add_argument("--env", choices=ENVS, default="t3")
+    ap.add_argument("--vision", action="store_true")
+    ap.add_argument("--min-context", type=int, default=0)
+    ap.add_argument("--exclude-subscription", action="append", default=[], choices=SUBSCRIPTIONS)
+    ap.add_argument("--json", action="store_true")
+    ap.add_argument("--root", type=Path, default=ROOT)
+    ap.add_argument("--now", type=float)  # tests: fixed clock, no usage refresh, no auto-refresh
+    ap.add_argument("--no-auto-refresh", action="store_true")
+    args = ap.parse_args()
+
+    root = args.root
+    now = args.now if args.now is not None else time.time()
+    if not (root / "routes.json").exists():
+        fail(6, NOT_SET_UP)
+    aa_path = root / "data" / "aa-latest.json"
+    raw = json.loads(aa_path.read_text()) if aa_path.exists() else None
+    age = data_age_days(raw, now) if raw else None
+    may_refresh = args.now is None and not args.no_auto_refresh and not os.environ.get("MODEL_ROUTER_NO_AUTO_REFRESH")
+    if may_refresh and (raw is None or age is None or age >= AUTO_REFRESH_DAYS) and auto_refresh(root, now):
+        print("refreshed Artificial Analysis scores (saved ones were %s)"
+              % ("missing" if raw is None else "%s days old" % age), file=sys.stderr)
+        raw = json.loads(aa_path.read_text())
+    if raw is None:
+        fail(4, "no AA data: run refresh.py first")
+    routes = load_routes(root / "routes.json")
+    usage = load_usage(root, args.now, routed_subscriptions(routes))
+    task = TASK_TYPES[args.type]
+    excl = tuple(args.exclude_subscription)
+    # A council runs at hard unless asked for critical; labels show the difficulty actually used.
+    difficulty = council_difficulty(args.difficulty) if args.council and not args.model else args.difficulty
+
+    warnings = []
+    fetched = str(raw.get("fetched_at", ""))[:10]
+    days = data_age_days(raw, now)
+    if days is None:
+        warnings.append("AA fetch date unknown")
+    elif days > STALE_DAYS:
+        warnings.append('AA data is %d days old: run "refresh the router"' % days)
+    if raw.get("_synthetic"):
+        warnings.append("AA data is synthetic test data: run refresh.py with a real key")
+
+    alternates = []
+    aa_by_key = match_aa(routes, parse_models(raw))
+    if args.model:
+        try:
+            picks = [named_pick(routes, args.model, difficulty, args.env, usage, now, aa_by_key=aa_by_key)]
+        except LookupError as e:
+            fail(3, str(e))
+    else:
+        cands = eligible(task, difficulty, routes, aa_by_key, args.env, vision=args.vision,
+                         min_context=args.min_context, exclude_subscriptions=excl)
+        if args.council:
+            picks, w = council(task, cands, usage, now, args.env, exclude_subscriptions=excl,
+                               difficulty=difficulty)
+        else:
+            picks, alternates, w = choose(task, difficulty, cands, usage, now, args.env,
+                                          count=args.count, exclude_subscriptions=excl)
+        warnings.extend(w)
+        if not picks:
+            fail(5, "no eligible candidates for %s/%s" % (args.type, difficulty))
+
+    # Only subscriptions this host can route to matter; a Claude-only setup shouldn't hear about Cursor.
+    relevant = {subscription_of(r) for m in routes.models for r in ok_routes(m, args.env)}
+    unknown = [s for s in SUBSCRIPTIONS if s in relevant and (s not in usage or usage[s].status != "ok")]
+    if unknown:
+        warnings.append("usage unknown for %s" % ", ".join(unknown))
+
+    if args.json:
+        print(json.dumps({
+            "task": args.type, "difficulty": difficulty, "env": args.env,
+            "picks": [asdict(p) for p in picks], "alternates": [asdict(p) for p in alternates],
+            "usage": {k: {"status": u.status, "pace": subscription_pace(u, now), "detail": u.detail}
+                      for k, u in usage.items()},
+            "aa_fetched": fetched, "warnings": warnings}, indent=1))
+    else:
+        for p in picks:
+            print(text_line(p, args.type, difficulty))
+        if alternates:
+            print("alternates: " + "; ".join("%s via %s" % (p.model_name, p.provider) for p in alternates))
+        for w in warnings:
+            print("warning: " + w)
+    finish(0)
+
+
+if __name__ == "__main__":
+    main()

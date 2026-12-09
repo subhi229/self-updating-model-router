@@ -1,0 +1,97 @@
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+MR = Path(__file__).resolve().parent.parent
+
+
+class SetupCliTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        shutil.copy(MR / "routes.example.json", self.root / "routes.example.json")
+        # an empty config dir and no env key, so `check` never finds the developer's real key
+        self.env = dict(os.environ, XDG_CONFIG_HOME=str(self.root / "config"), AA_API_KEY="")
+
+    def run_setup(self, *args):
+        return subprocess.run([sys.executable, str(MR / "setup_router.py"), "--root", str(self.root), *args],
+                              capture_output=True, text=True, timeout=60, env=self.env)
+
+    def routes(self):
+        return json.loads((self.root / "routes.json").read_text())
+
+    def test_example_catalog_is_unverified(self):
+        data = json.loads((MR / "routes.example.json").read_text())
+        for m in data["models"]:
+            for r in m["routes"]:
+                self.assertEqual((r["status"], r["checked"], r["note"]), ("unchecked", None, ""), m["key"])
+
+    def test_example_matches_test_catalog(self):
+        """routes.example.json is the test catalog with every route reset to unchecked."""
+        ex = json.loads((MR / "routes.example.json").read_text())
+        fx = json.loads((MR / "tests" / "fixtures" / "routes.json").read_text())
+        for d in (ex, fx):
+            for m in d["models"]:
+                for r in m["routes"]:
+                    r["status"], r["checked"], r["note"] = "unchecked", None, ""
+        self.assertEqual(ex, fx)
+
+    def test_init_all_and_refuses_overwrite(self):
+        r = self.run_setup("init")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.routes(), json.loads((self.root / "routes.example.json").read_text()))
+        r = self.run_setup("init")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("already exists", r.stderr)
+        self.assertEqual(self.run_setup("init", "--force").returncode, 0)
+
+    def test_init_keeps_only_named_providers(self):
+        r = self.run_setup("init", "--providers", "claudeAgent", "codex")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        provs = {rt["provider"] for m in self.routes()["models"] for rt in m["routes"]}
+        self.assertEqual(provs, {"claudeAgent", "codex"})
+        self.assertTrue(all(m["routes"] for m in self.routes()["models"]))
+
+    def test_list_and_mark(self):
+        self.run_setup("init", "--providers", "claudeAgent")
+        r = self.run_setup("list", "--json")
+        rows = json.loads(r.stdout)
+        opus = next(x for x in rows if x["model"] == "claude-opus-5-5")
+        self.assertEqual(opus["ping_options"], {"fastMode": False, "effort": "low"})
+        r = self.run_setup("mark", "claudeAgent", "claude-opus-5-5", "ok", "--day", "2026-12-09")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        r = self.run_setup("mark", "claudeAgent", "claude-haiku-4-5", "failed", "--note", "model not found")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = {rt["model"]: rt for m in self.routes()["models"] for rt in m["routes"]}
+        self.assertEqual((got["claude-opus-5-5"]["status"], got["claude-opus-5-5"]["checked"]), ("ok", "2026-12-09"))
+        self.assertEqual((got["claude-haiku-4-5"]["status"], got["claude-haiku-4-5"]["note"]),
+                         ("failed", "model not found"))
+        ok_rows = json.loads(self.run_setup("list", "--status", "ok", "--json").stdout)
+        self.assertEqual([x["model"] for x in ok_rows], ["claude-opus-5-5"])
+        self.assertEqual(self.run_setup("mark", "codex", "nope", "ok").returncode, 1)
+
+    def test_check_reports_missing_pieces(self):
+        r = self.run_setup("check", "--json")
+        self.assertEqual(r.returncode, 1)
+        out = json.loads(r.stdout)
+        self.assertFalse(out["ready"])
+        self.assertEqual((out["routes"], out["scores_fetched"]), ("missing", "never"))
+        self.assertEqual(len(out["todo"]), 3 if out["aa_key"] == "missing" else 2)
+
+    def test_check_with_key_file(self):
+        key = self.root / "config" / "model-router" / "aa-api-key"
+        key.parent.mkdir(parents=True)
+        key.write_text("secret-value\n")
+        r = self.run_setup("check")
+        self.assertIn("key file", r.stdout)
+        self.assertNotIn("secret-value", r.stdout + r.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

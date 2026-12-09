@@ -1,0 +1,271 @@
+import json
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+MR = Path(__file__).resolve().parent.parent
+FETCHED = "2026-12-01T00:00:00Z"
+FETCHED_EPOCH = 1796083200  # 2026-12-01T00:00:00Z
+PROVIDERS = {"claudeAgent", "codex", "cursor", "opencode", "antigravity"}
+
+
+def window(frac):
+    return {"name": "weekly", "used_fraction": frac, "window_seconds": 604800,
+            "resets_at": FETCHED_EPOCH + 3 * 86400}
+
+
+class PickCliTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        (self.root / "data").mkdir()
+        shutil.copy(MR / "tests" / "fixtures" / "routes.json", self.root / "routes.json")
+        sample = json.loads((MR / "tests/fixtures/aa-free-sample.json").read_text())
+        (self.root / "data/aa-latest.json").write_text(json.dumps(
+            {"tier": "free", "fetched_at": FETCHED, "data": sample["data"]}))
+        usage = {sub: {"subscription": sub, "status": "ok", "windows": [window(0.3)],
+                       "detail": "", "read_at": FETCHED_EPOCH}
+                 for sub in ("claude", "codex", "antigravity")}
+        usage["cursor"] = {"subscription": "cursor", "status": "unknown", "windows": [],
+                           "detail": "no reader", "read_at": FETCHED_EPOCH}
+        (self.root / "data/usage.json").write_text(json.dumps({"read_at": FETCHED_EPOCH, "usage": usage}))
+
+    def run_pick(self, *args, now=FETCHED_EPOCH + 3600):
+        return subprocess.run([sys.executable, str(MR / "pick.py"), "--root", str(self.root),
+                               "--now", str(now), *args], capture_output=True, text=True, timeout=60)
+
+    def test_basic_json_pick(self):
+        r = self.run_pick("--type", "research", "--difficulty", "hard", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(len(out["picks"]), 1)
+        self.assertIn(out["picks"][0]["provider"], PROVIDERS)
+        self.assertEqual(out["aa_fetched"], "2026-12-01")
+        for p in out["picks"] + out["alternates"]:
+            self.assertNotIn(p["options"].get("effort"), ("ultrathink",))
+            self.assertNotIn(p["options"].get("reasoningEffort"), ("ultra",))
+            self.assertIsNot(p["options"].get("fastMode"), True)
+        self.assertEqual(set(out["usage"]["claude"]), {"status", "pace", "detail"})
+
+    def test_text_output(self):
+        r = self.run_pick("--type", "coding", "--difficulty", "routine")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        first = r.stdout.splitlines()[0]
+        self.assertTrue(first.startswith("coding/routine → "), first)
+        self.assertIn(" via ", first)
+        self.assertIn(" options {", first)
+
+    def test_named_unavailable_exits_3(self):
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", "deepseek-v4-pro")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("named model unavailable: DeepSeek V4 Pro", r.stderr)
+
+    def test_named_ambiguous_exits_3(self):
+        path = self.root / "routes.json"  # a family with no AA scores stays ambiguous
+        data = json.loads(path.read_text())
+        for m in data["models"]:
+            if m["key"].startswith("gemini-4"):
+                m["aa_names"] = []
+        path.write_text(json.dumps(data))
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", "Gemini")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("named model ambiguous: Gemini matches", r.stderr)
+
+    def test_family_name_resolves_to_top_scorer(self):
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", "Astra", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["picks"][0]["model_key"], "gpt-6.2-astra")
+
+    def test_missing_aa_exits_4(self):
+        (self.root / "data/aa-latest.json").unlink()
+        r = self.run_pick("--type", "coding", "--difficulty", "hard")
+        self.assertEqual(r.returncode, 4)
+        self.assertIn("no AA data: run refresh.py first", r.stderr)
+
+    def test_stale_warning(self):
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--json",
+                          now=FETCHED_EPOCH + 20 * 86400)
+        out = json.loads(r.stdout)
+        self.assertTrue(any("days old" in w for w in out["warnings"]), out["warnings"])
+
+    def test_usage_unknown_warning(self):
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--json")
+        out = json.loads(r.stdout)
+        self.assertTrue(any(w.startswith("usage unknown for") and "cursor" in w for w in out["warnings"]))
+
+    def test_council_flag(self):
+        r = self.run_pick("--council", "--type", "analysis", "--difficulty", "hard", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        picks = json.loads(r.stdout)["picks"]
+        self.assertEqual(len(picks), 3)
+        routes = json.loads((MR / "tests" / "fixtures" / "routes.json").read_text())
+        models = routes["models"] if isinstance(routes, dict) else routes
+        vendor = {m["key"]: m["vendor"] for m in models}
+        self.assertEqual(len({vendor[p["model_key"]] for p in picks}), 3)
+
+    def test_council_critical(self):
+        r = self.run_pick("--council", "--type", "visual", "--difficulty", "critical", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["difficulty"], "critical")
+        self.assertIn("fable-5.2", [p["model_key"] for p in out["picks"]])  # premium allowed at critical
+        models = {m["key"]: m for m in json.loads((MR / "tests" / "fixtures" / "routes.json").read_text())["models"]}
+        for p in out["picks"]:
+            route = next(x for x in models[p["model_key"]]["routes"]
+                         if x["provider"] == p["provider"] and x["model"] == p["t3_model"])
+            self.assertEqual(p["options"][route["effort_option"]], route["effort_values"]["max"], p)
+        r = self.run_pick("--council", "--type", "visual", "--difficulty", "critical")
+        lines = [l for l in r.stdout.splitlines() if " → " in l]
+        self.assertEqual(len(lines), 3)
+        for l in lines:
+            self.assertTrue(l.startswith("visual/critical → "), l)
+
+    def test_council_below_critical_is_labelled_hard(self):
+        r = self.run_pick("--council", "--type", "analysis", "--difficulty", "routine", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["difficulty"], "hard")
+        self.assertNotIn("fable-5.2", [p["model_key"] for p in out["picks"]])
+        r = self.run_pick("--council", "--type", "analysis", "--difficulty", "quick")
+        for l in [l for l in r.stdout.splitlines() if " → " in l]:
+            self.assertTrue(l.startswith("analysis/hard → "), l)
+
+    def test_named_by_t3_model_id(self):
+        for query, key in (("claude-opus-5-5", "opus-5.5"), ("opencode-go/kimi-k3.1-pro", "kimi-k3.1-pro")):
+            r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", query, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(r.stdout)["picks"][0]["model_key"], key)
+
+    def test_named_with_provider_prefix(self):
+        # claude and antigravity have equal pace here, so without the prefix catalog order picks claudeAgent.
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", "claude-opus-5-5", "--json")
+        self.assertEqual(json.loads(r.stdout)["picks"][0]["provider"], "claudeAgent")
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", "antigravity:claude-opus-5-5",
+                          "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        pick = json.loads(r.stdout)["picks"][0]
+        self.assertEqual((pick["model_key"], pick["provider"]), ("opus-5.5", "antigravity"))
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", "codex:claude-opus-5-5")
+        self.assertEqual(r.returncode, 3)
+        self.assertIn("named model unavailable: Claude Opus 5.5 (codex", r.stderr)
+
+    def test_synthetic_warning(self):
+        warning = "AA data is synthetic test data: run refresh.py with a real key"
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--json")
+        self.assertNotIn(warning, json.loads(r.stdout)["warnings"])
+        path = self.root / "data/aa-latest.json"
+        raw = json.loads(path.read_text())
+        raw["_synthetic"] = True
+        path.write_text(json.dumps(raw))
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--json")
+        self.assertIn(warning, json.loads(r.stdout)["warnings"])
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", "opus-5.5")
+        self.assertIn("warning: " + warning, r.stdout)
+
+    def test_bad_args_rejected(self):
+        for bad in (("--count", "0"), ("--count", "-2"), ("--exclude-subscription", "chatgpt")):
+            r = self.run_pick("--type", "coding", "--difficulty", "hard", *bad)
+            self.assertEqual(r.returncode, 2, bad)
+            self.assertIn("error:", r.stderr)
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--exclude-subscription", "opencode-go",
+                          "--exclude-subscription", "antigravity", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        for p in json.loads(r.stdout)["picks"]:
+            self.assertNotIn(p["subscription"], ("opencode-go", "antigravity"))
+
+    def test_env_claude_code(self):
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--env", "claude-code",
+                          "--count", "2", "--json")
+        out = json.loads(r.stdout)
+        self.assertTrue(out["picks"])
+        for p in out["picks"] + out["alternates"]:
+            self.assertEqual(p["provider"], "claudeAgent")
+
+
+    def test_not_set_up(self):
+        (self.root / "routes.json").unlink()
+        r = self.run_pick("--type", "coding", "--difficulty", "routine")
+        self.assertEqual(r.returncode, 6)
+        self.assertIn("not set up", r.stderr)
+
+    def test_unknown_usage_warning_only_for_reachable_subscriptions(self):
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--env", "claude-code", "--json")
+        out = json.loads(r.stdout)
+        self.assertFalse([w for w in out["warnings"] if w.startswith("usage unknown")], out["warnings"])
+
+    def test_named_family_skips_unreachable_top_scorer(self):
+        path = self.root / "routes.json"
+        data = json.loads(path.read_text())
+        for m in data["models"]:
+            if m["key"] == "gemini-4-neon":  # the top-scoring Gemini
+                for rt in m["routes"]:
+                    rt["status"] = "failed"
+        path.write_text(json.dumps(data))
+        r = self.run_pick("--type", "research", "--difficulty", "hard", "--model", "Gemini", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(json.loads(r.stdout)["picks"][0]["model_key"], "gemini-4-carbon")
+        # naming the unreachable model itself still stops
+        r = self.run_pick("--type", "research", "--difficulty", "hard", "--model", "gemini-4-neon")
+        self.assertEqual(r.returncode, 3)
+
+    def test_one_provider_hosts(self):
+        for env, provider in (("codex", "codex"), ("claude-code", "claudeAgent"), ("antigravity", "antigravity")):
+            r = self.run_pick("--type", "coding", "--difficulty", "hard", "--count", "2", "--env", env, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            out = json.loads(r.stdout)
+            self.assertTrue(out["picks"], env)
+            self.assertEqual({p["provider"] for p in out["picks"] + out["alternates"]}, {provider}, env)
+
+
+class AutoRefreshTest(unittest.TestCase):
+    """pick.py re-fetches old scores itself; these tests stub the refresh so no network call is made."""
+
+    def setUp(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("pick_mod", MR / "pick.py")
+        self.pick = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.pick)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.calls = []
+
+    def fake_run(self, rc):
+        def run(cmd, **kw):
+            self.calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, rc, "", "")
+        return run
+
+    def test_data_age_days(self):
+        self.assertEqual(self.pick.data_age_days({"fetched_at": FETCHED}, FETCHED_EPOCH + 8 * 86400 + 5), 8)
+        self.assertIsNone(self.pick.data_age_days({}, FETCHED_EPOCH))
+
+    def test_refresh_runs_once_per_window(self):
+        from unittest import mock
+        now = FETCHED_EPOCH + 30 * 86400
+        with mock.patch.object(self.pick.subprocess, "run", self.fake_run(0)):
+            self.assertTrue(self.pick.auto_refresh(self.root, now))
+            cmd = self.calls[0]
+            self.assertEqual(Path(cmd[1]).name, "refresh.py")
+            self.assertEqual(cmd[2:], ["--root", str(self.root)])
+            marker = self.root / "data" / ".last-auto-refresh"
+            self.assertTrue(marker.exists())
+            # a second pick soon after does not try again
+            self.assertFalse(self.pick.auto_refresh(self.root, marker.stat().st_mtime + 60))
+            self.assertEqual(len(self.calls), 1)
+            # after the retry window it may try again
+            later = marker.stat().st_mtime + self.pick.AUTO_REFRESH_RETRY_S + 1
+            self.assertTrue(self.pick.auto_refresh(self.root, later))
+            self.assertEqual(len(self.calls), 2)
+
+    def test_failed_refresh_reports_false(self):
+        from unittest import mock
+        with mock.patch.object(self.pick.subprocess, "run", self.fake_run(2)):
+            self.assertFalse(self.pick.auto_refresh(self.root, FETCHED_EPOCH))
+
+if __name__ == "__main__":
+    unittest.main()

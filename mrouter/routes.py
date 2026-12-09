@@ -1,0 +1,79 @@
+"""Route catalog: models, their provider routes and effort mappings."""
+from __future__ import annotations
+
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+LEVELS = ("low", "medium", "high", "max")
+
+_SUBSCRIPTIONS = {
+    "claudeAgent": "claude",
+    "codex": "codex",
+    "cursor": "cursor",
+    "opencode": "opencode-go",
+    "antigravity": "antigravity",
+}
+
+
+@dataclass
+class Route:
+    provider: str
+    model: str
+    effort_option: Optional[str]
+    effort_values: Dict[str, str]
+    max_level: str
+    fixed_options: Dict[str, Any]
+    status: str
+    checked: Optional[str]
+    note: str = ""
+
+
+@dataclass
+class ModelEntry:
+    key: str
+    name: str
+    vendor: str
+    aa_names: List[str]
+    vision: bool
+    context_tokens: int
+    premium: bool
+    scarce: bool
+    routes: List[Route] = field(default_factory=list)
+
+
+@dataclass
+class Routes:
+    models: List[ModelEntry]
+    never_route: List[Dict[str, str]]
+
+
+def load_routes(path: Path) -> Routes:
+    data = json.loads(Path(path).read_text())
+    models = []
+    for m in data["models"]:
+        m = dict(m)
+        m["routes"] = [Route(**r) for r in m["routes"]]
+        models.append(ModelEntry(**m))
+    return Routes(models=models, never_route=data["never_route"])
+
+
+def save_routes(routes: Routes, path: Path) -> None:
+    Path(path).write_text(json.dumps(asdict(routes), indent=2, ensure_ascii=False) + "\n")
+
+
+def subscription_of(route: Route) -> str:
+    return _SUBSCRIPTIONS[route.provider]
+
+
+def routed_subscriptions(routes: Routes) -> set:
+    """Subscriptions with at least one ok route: the only ones whose usage is read."""
+    return {subscription_of(r) for m in routes.models for r in m.routes if r.status == "ok"}
+
+
+def options_for(route: Route, level: str) -> Dict[str, Any]:
+    opts = dict(route.fixed_options)
+    if route.effort_option:
+        opts[route.effort_option] = route.effort_values[level]
+    return opts

@@ -1,0 +1,6 @@
+{"_synthetic": true,
+ "usage": {
+  "rolling": {"percent": 12.5, "resetsAt": "2026-12-06T18:00:00Z"},
+  "weekly": {"percent": 40, "resetsAt": "2026-12-10T00:00:00Z"},
+  "monthly": {"percent": 8, "resetsAt": "2027-01-01T00:00:00Z"}
+ }}

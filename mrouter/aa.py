@@ -1,0 +1,161 @@
+"""Artificial Analysis data API client (stdlib only)."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import urllib.error
+import urllib.request
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+AA_BASE = "https://artificialanalysis.ai/api/v2"
+ENDPOINTS = {"free": "/language/models/free", "pro": "/language/models"}
+INTELLIGENCE_KEY = "artificial_analysis_intelligence_index"
+CAPABILITY_KEYS = {
+    "finance": "artificial_analysis_finance_and_accounting_index",
+    "strategy_ops": "artificial_analysis_strategy_and_ops_index",
+    "legal": "artificial_analysis_legal_index",
+    "healthcare": "artificial_analysis_healthcare_and_medical_index",
+    "engineering": "artificial_analysis_engineering_index",
+    "economics": "artificial_analysis_economics_index",
+}
+KEYCHAIN_SERVICE = "artificialanalysis-api-key"
+ESTIMATE_INPUT_TOKENS = 50_000
+ESTIMATE_OUTPUT_TOKENS = 10_000
+MAX_PAGES = 50
+
+_EXCLUDED_EVAL_KEYS = (
+    {INTELLIGENCE_KEY, "artificial_analysis_coding_index", "artificial_analysis_agentic_index"}
+    | set(CAPABILITY_KEYS.values())
+)
+_TRAILING = {"low", "medium", "high", "xhigh", "max", "minimal", "none",
+             "reasoning", "non", "default", "fallback"}
+
+
+class AAError(Exception):
+    def __init__(self, message: str, status: Optional[int] = None):
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass
+class AAModel:
+    id: str
+    slug: str
+    name: str
+    base_name: str
+    creator: str
+    intelligence: Optional[float]
+    capabilities: Dict[str, Optional[float]]
+    benchmarks: Dict[str, float]
+    cost_per_task: Optional[float]
+    cost_estimated: bool
+    price_in: Optional[float]
+    price_out: Optional[float]
+
+
+def normalize_name(name: str) -> str:
+    s = re.sub(r"\([^)]*\)", " ", name.lower())
+    s = re.sub(r"[-_,]", " ", s)
+    toks = s.split()
+    while toks and toks[-1] in _TRAILING:
+        toks.pop()
+    return " ".join(toks)
+
+
+def key_file(env: Mapping[str, str] = os.environ) -> Path:
+    """Where the AA key may be stored as a plain file (chmod 600): $XDG_CONFIG_HOME/model-router/aa-api-key."""
+    base = Path(env["XDG_CONFIG_HOME"]) if env.get("XDG_CONFIG_HOME") else Path.home() / ".config"
+    return base / "model-router" / "aa-api-key"
+
+
+def find_api_key(env: Mapping[str, str] = os.environ, run=subprocess.run) -> Tuple[Optional[str], str]:
+    """(key, where it was found). Looks in $AA_API_KEY, then the key file, then the macOS Keychain."""
+    key = (env.get("AA_API_KEY") or "").strip()
+    if key:
+        return key, "environment variable AA_API_KEY"
+    path = key_file(env)
+    try:
+        key = path.read_text().strip()
+    except OSError:
+        key = ""
+    if key:
+        return key, "key file %s" % path
+    try:
+        r = run(["security", "find-generic-password", "-s", KEYCHAIN_SERVICE, "-w"],
+                capture_output=True, text=True, timeout=10)
+    except (subprocess.TimeoutExpired, OSError):
+        return None, ""
+    if r.returncode != 0:
+        return None, ""
+    key = (r.stdout or "").strip()
+    return (key, "macOS Keychain item %s" % KEYCHAIN_SERVICE) if key else (None, "")
+
+
+def get_api_key(env: Mapping[str, str] = os.environ, run=subprocess.run) -> Optional[str]:
+    return find_api_key(env, run)[0]
+
+
+def fetch_all(api_key: str, tier: str = "free", opener=urllib.request.urlopen,
+              timeout: float = 30) -> Dict[str, Any]:
+    path = ENDPOINTS[tier]
+    items: List[Any] = []
+    raw_tier = tier
+    page = 1
+    while True:
+        req = urllib.request.Request(f"{AA_BASE}{path}?page={page}",
+                                     headers={"x-api-key": api_key, "Accept": "application/json"})
+        try:
+            with opener(req, timeout=timeout) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raise AAError(f"AA HTTP {e.code}", status=e.code) from e
+        except (urllib.error.URLError, OSError, ValueError) as e:
+            raise AAError(f"AA request failed: {type(e).__name__}", status=None) from e
+        raw_tier = body.get("tier", raw_tier)
+        items.extend(body.get("data") or [])
+        pagination = body.get("pagination") or {}
+        total = pagination.get("total_pages")
+        if not pagination.get("has_more") or (isinstance(total, int) and not isinstance(total, bool)
+                                               and page >= total):
+            break
+        if page >= MAX_PAGES:
+            raise AAError(f"AA pagination exceeded {MAX_PAGES} pages", status=None)
+        page += 1
+    return {"tier": raw_tier,
+            "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "data": items}
+
+
+def _num(v: Any) -> Optional[float]:
+    return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def parse_models(raw: Dict[str, Any]) -> List[AAModel]:
+    out: List[AAModel] = []
+    for it in raw.get("data", []):
+        ev = it.get("evaluations") or {}
+        pricing = it.get("pricing") or {}
+        p_in = _num(pricing.get("price_1m_input_tokens"))
+        p_out = _num(pricing.get("price_1m_output_tokens"))
+        cost = _num((((it.get("artificial_analysis_intelligence_index_cost") or {})
+                      .get("cost_per_task")) or {}).get("total_cost"))
+        estimated = False
+        if cost is None and p_in is not None and p_out is not None:
+            cost = (p_in * ESTIMATE_INPUT_TOKENS + p_out * ESTIMATE_OUTPUT_TOKENS) / 1e6
+            estimated = True
+        name = it.get("name", "")
+        out.append(AAModel(
+            id=it.get("id", ""), slug=it.get("slug", ""), name=name,
+            base_name=normalize_name(name),
+            creator=(it.get("model_creator") or {}).get("name", ""),
+            intelligence=_num(ev.get(INTELLIGENCE_KEY)),
+            capabilities={k: _num(ev.get(v)) for k, v in CAPABILITY_KEYS.items()},
+            benchmarks={k: float(v) for k, v in ev.items()
+                        if k not in _EXCLUDED_EVAL_KEYS and _num(v) is not None},
+            cost_per_task=cost, cost_estimated=estimated, price_in=p_in, price_out=p_out))
+    return out

@@ -1,0 +1,349 @@
+# Self-Updating Model Router
+
+**An agent skill that picks the best model and effort for every subagent, using live [Artificial Analysis](https://artificialanalysis.ai) rankings, and spreads the work across all your AI subscriptions so no single one runs out first.**
+
+The rankings update themselves. When a new model ships and climbs the leaderboard, the router starts using it. You don't edit a prompt or a model list.
+
+![Rankings: self-updating](https://img.shields.io/badge/rankings-self--updating-2ea44f)
+![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB)
+![Dependencies: none](https://img.shields.io/badge/dependencies-none-lightgrey)
+![License: MIT](https://img.shields.io/badge/license-MIT-blue)
+
+Works with **Claude Code**, **T3 Code**, **Codex**, and any agent that loads `SKILL.md` skills.
+
+---
+
+## Why
+
+Rules like "use Opus for hard work and Haiku for quick jobs" go stale within weeks. New models ship, prices change, and one subscription hits its weekly cap while another sits unused.
+
+This router hard-codes no winner. It reads benchmark data, scores every model you can reach for the kind of task at hand, and picks:
+
+- **the top scorer** for hard and critical work,
+- **the cheapest model that's close enough** for routine work,
+- and, among near-equals, **the subscription that's furthest behind its usage schedule**, so all your plans burn down at roughly the same rate.
+
+## How it works
+
+```mermaid
+flowchart TD
+    task(["Your agent is about to<br/>start a subagent"]) --> classify["Classify the task<br/>type: coding, research, legal, …<br/>difficulty: quick → critical"]
+    classify --> pick{{"pick.py"}}
+    scores[("Artificial Analysis scores<br/>refreshed automatically")] --> pick
+    catalog[("routes.json<br/>models you can reach,<br/>verified by a ping")] --> pick
+    usage[("Live usage<br/>for each subscription")] --> pick
+    pick --> filter["Keep models that fit:<br/>vision, context size, premium rules"]
+    filter --> band["Score band for the difficulty<br/>hard: within 3 points of the best<br/>routine: within 5 · critical: the best"]
+    band --> balance["Prefer the least-used subscription<br/>for this point in its window,<br/>then the cheaper model"]
+    balance --> result["Pick: model, provider, effort"]
+    result --> run["Delegate<br/>T3 Code: delegate_task<br/>Claude Code: Agent tool"]
+    run -. "if it fails" .-> retry["Retry one effort level up,<br/>then try the next subscription"]
+```
+
+### How the rankings stay current
+
+```mermaid
+flowchart LR
+    every(["Every pick"]) --> age{"Saved scores<br/>7+ days old?"}
+    age -->|no| use["Use the saved scores"]
+    age -->|yes| fetch["Fetch fresh rankings<br/>from Artificial Analysis<br/>(4 API requests)"]
+    cmd(["'refresh the router'<br/>weekly or on demand"]) --> fetch
+    cmd --> ping["Ping every model,<br/>mark it ok or failed"]
+    fetch --> out["scorecard.md and changelog.md:<br/>pick changes and newly<br/>released models"]
+```
+
+- **Automatic:** each pick checks how old the saved scores are. At 7 days or more it fetches fresh rankings first. That costs 4 requests of the free tier's 100 a day, and it retries at most every 6 hours when you're offline.
+- **Full refresh:** say "refresh the router" to fetch scores, ping every model, and list newly released models from vendors you use.
+- **Safety net:** if scores are more than 14 days old (say the refresh keeps failing), every pick carries a warning.
+
+## What it picks
+
+| Difficulty | Candidates | Order | Effort |
+|---|---|---|---|
+| `quick` | overall score of 25 or more | lowest pace, then cheapest | low |
+| `routine` | within 5 points of the best task score | lowest pace, then cheapest | medium |
+| `hard` | within 3 points of the best | lowest pace, then cheapest | high |
+| `critical` | every model, premium ones included | best score | max |
+
+*Pace* is explained under [Balancing your subscriptions](#balancing-your-subscriptions).
+
+- **Premium models** (marked `premium` in `routes.json`, such as the most expensive frontier tier) are used only for critical work, or when you name them.
+- **Scarce models** (small quotas) are used only for hard and critical work.
+- **`--count N`** spreads N parallel subagents across different subscriptions.
+- **`--council`** picks the top model from each of three vendors to review the same work.
+- **Named models skip ranking.** "Use Gemini" goes to the best-scoring Gemini you can reach. A named model that's unavailable stops the task rather than switching to another model.
+
+Each task type is scored from a different part of the Artificial Analysis data:
+
+| Task type | Free tier score | With a Pro key, also |
+|---|---|---|
+| `coding` | overall intelligence index | Terminal-Bench, FrontierCode |
+| `research` | overall | HLE, GPQA Diamond, hallucination rate |
+| `science` | healthcare + engineering indexes | GPQA Diamond, HealthBench, SciCode |
+| `writing` | strategy and operations index | GDPval, IFBench |
+| `analysis` | finance + strategy + economics indexes | GDPval |
+| `legal` | legal index | none |
+| `long-docs` | overall | AA-LCR |
+| `visual` | overall (vision models only) | MMMU-Pro |
+| `quick` | overall, as a floor only | none |
+
+The Pro columns apply once you run `python3 refresh.py --tier pro` with a Pro key. Later refreshes, including the automatic ones, keep using that tier.
+
+## Balancing your subscriptions
+
+For each subscription the router computes a **pace**: the fraction of the quota used, divided by the fraction of the window that has passed. A pace of 1.0 is on track, 0.5 is under-used and 2.0 is burning too fast. Among models of similar quality, it picks the one on the lowest-paced subscription. A subscription at 90% or more of any window is skipped while others can take the work.
+
+| Subscription | Usage readable | How |
+|---|---|---|
+| Claude | yes | your Claude Code login (Keychain on macOS, `~/.claude/.credentials.json` elsewhere) |
+| Codex | yes | local Codex session logs, no network |
+| OpenCode Go | with an API key | OpenCode's usage endpoint |
+| Cursor, Antigravity | not yet | counted as neutral (pace 1.0) |
+
+Details and how to add a reader: [docs/usage-sources.md](docs/usage-sources.md).
+
+## Supported hosts
+
+| Host | Routes across | Runs the pick with |
+|---|---|---|
+| **T3 Code** | every provider T3 connects: Claude, Codex, Cursor, OpenCode, Antigravity | `delegate_task` (`--env t3`, the default) |
+| **Claude Code** | Claude models | the Agent tool (`--env claude-code`) |
+| **Codex, Cursor, OpenCode, Antigravity** | that host's own models | the host's subagent tool (`--env codex`, …) |
+| **Anything else** | any catalog | run `pick.py` and use its answer |
+
+T3 Code gets the most out of it, because one session can delegate to every subscription you have.
+
+## Install
+
+```bash
+git clone https://github.com/subhi229/self-updating-model-router.git ~/.agents/skills/model-router
+```
+
+Link it wherever your agent looks for skills:
+
+```bash
+# Claude Code (and T3 Code's Claude sessions)
+mkdir -p ~/.claude/skills && ln -s ~/.agents/skills/model-router ~/.claude/skills/model-router
+
+# Codex, if your version reads ~/.codex/skills rather than ~/.agents/skills
+mkdir -p ~/.codex/skills && ln -s ~/.agents/skills/model-router ~/.codex/skills/model-router
+```
+
+Optional, so your agent routes every subagent without being asked: add this line to your global instructions (`~/.claude/CLAUDE.md` for Claude Code, `~/.codex/AGENTS.md` for Codex):
+
+```text
+Before choosing a model or effort for any subagent or delegate, use the model-router skill.
+```
+
+Requirements: Python 3.9 or newer, with no packages to install.
+
+## Setup
+
+Allow about five minutes. You need a free Artificial Analysis API key, and you verify which models you can actually reach.
+
+### 1. Get a free Artificial Analysis API key
+
+Sign in at **[artificialanalysis.ai/api-key-management-redirect](https://artificialanalysis.ai/api-key-management-redirect)** and create a key. The free tier allows 100 requests a day; the router uses about 4 a week.
+
+### 2. Store the key (pick one)
+
+Don't paste it into a chat with your agent.
+
+```bash
+# macOS Keychain (prompts for the key, so it stays out of your shell history)
+security add-generic-password -U -a "$USER" -s artificialanalysis-api-key -w
+
+# Any OS: a private file (paste the key, press Enter, then Ctrl-D)
+mkdir -p ~/.config/model-router && (umask 077; cat > ~/.config/model-router/aa-api-key)
+
+# Or an environment variable in your shell profile
+export AA_API_KEY="your-key"
+```
+
+The router looks in `AA_API_KEY` first, then the file, then the Keychain. If you set `$XDG_CONFIG_HOME`, the file lives at `$XDG_CONFIG_HOME/model-router/aa-api-key` instead.
+
+### 3. Let your agent finish setup
+
+In Claude Code, T3 Code or Codex, say:
+
+> **Set up the model router.**
+
+Or paste this setup prompt:
+
+```text
+Set up the model-router skill: run `python3 ~/.agents/skills/model-router/setup_router.py check`,
+then follow the skill's Setup section until check prints "ready". Only include providers this
+session can reach, ping every route before marking it ok, and never ask me to paste an API key
+into the chat. Finish by showing the usage table and one sample pick.
+```
+
+The agent will:
+
+1. create your own `routes.json` from the example catalog, keeping only the providers you have;
+2. ping every model with a one-line connectivity check, and mark each one `ok` or `failed`;
+3. fetch the rankings (4 API requests) and build `scorecard.md`;
+4. read your subscription usage;
+5. offer a weekly "refresh the router" job. This is optional, since picks refresh old scores on their own.
+
+On macOS, the first usage read may ask whether `python3` can use the **Claude Code-credentials** Keychain item. Choose *Always Allow* to balance your Claude usage, or *Deny* to treat it as neutral.
+
+<details>
+<summary>Setting up by hand, without an agent</summary>
+
+```bash
+cd ~/.agents/skills/model-router
+python3 setup_router.py init --providers claudeAgent codex     # the providers you have
+python3 setup_router.py list                                   # every route and its model id
+python3 setup_router.py mark claudeAgent claude-opus-5-5 ok    # repeat for each model you can use
+python3 refresh.py                                             # fetch the rankings
+python3 setup_router.py check                                  # prints "ready" when done
+```
+
+</details>
+
+## Usage
+
+**Automatically.** With the global-instructions line in place, your agent classifies each subagent's task, runs the router and announces the pick before delegating:
+
+```text
+Routing: coding/hard → GPT-6.2 Astra via codex (gpt-6.2-astra) options {"reasoningEffort": "high"} — score 70 (overall); within 3 of top 71; codex pace 0.45
+```
+
+**By asking.**
+
+| Say | What happens |
+|---|---|
+| `$model-router` | usage table, scorecard date and the current picks for every task type |
+| `$model-router review this supplier contract` | shows the pick, alternates and usage, then asks whether to run it |
+| `$model-router review this contract and do it` | picks and delegates straight away |
+| "refresh the router" | fresh scores, pings every model, reports changes and new models |
+| "set up the model router" | the setup above |
+
+**From the command line.** Example output (scores and usage made up):
+
+```console
+$ python3 pick.py --type legal --difficulty hard --env t3
+legal/hard → Gemini 4 Neon via antigravity (gemini-4-neon) options {"thought_level": "high"} — score 71 (capabilities); top score; antigravity pace 1.00 (unknown)
+alternates: Claude Opus 5.5 via claudeAgent; GPT-6.2 Astra via codex
+
+$ python3 pick.py --type analysis --difficulty hard --council
+analysis/hard → Claude Opus 5.5 via claudeAgent (claude-opus-5-5) options {"fastMode": false, "effort": "high"} — score 68 (capabilities); top anthropic score; claude pace 0.80
+analysis/hard → GPT-6.2 Astra via codex (gpt-6.2-astra) options {"reasoningEffort": "high"} — score 70 (capabilities); top openai score; codex pace 0.45
+analysis/hard → Gemini 4 Neon via antigravity (gemini-4-neon) options {"thought_level": "high"} — score 71 (capabilities); top google score; antigravity pace 1.00 (unknown)
+
+$ python3 usage.py
+claude      ok       pace 0.80  5h 10% (resets 2026-12-09)  weekly 40% (resets 2026-12-12)
+codex       ok       pace 0.45  weekly 15% (resets 2026-12-14)
+cursor      unknown  not supported: needs Cursor token
+opencode-go unknown  no OpenCode Go API key
+antigravity unknown  not supported: no quota source
+```
+
+## Command reference
+
+### `pick.py`
+
+| Flag | Meaning |
+|---|---|
+| `--type` | `coding`, `research`, `science`, `writing`, `analysis`, `legal`, `long-docs`, `visual`, `quick` |
+| `--difficulty` | `quick`, `routine`, `hard`, `critical` |
+| `--env` | `t3` (default), `claude-code`, `codex`, `cursor`, `opencode`, `antigravity` |
+| `--count N` | N parallel subagents, spread across subscriptions |
+| `--council` | the top model from each of three vendors |
+| `--model NAME` | a named model: key, family (`Gemini`), model id, or `provider:model` |
+| `--vision` | must see images |
+| `--min-context TOKENS` | needs a large context window |
+| `--exclude-subscription S` | skip `claude`, `codex`, `cursor`, `opencode-go` or `antigravity` |
+| `--json` | machine-readable output |
+| `--no-auto-refresh` | never fetch scores during this pick (or set `MODEL_ROUTER_NO_AUTO_REFRESH=1`) |
+
+Exit codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | success |
+| 3 | named model unavailable or ambiguous |
+| 4 | no ranking data |
+| 5 | no eligible model |
+| 6 | not set up |
+
+### Other scripts
+
+| Script | Does |
+|---|---|
+| `refresh.py` | Fetches rankings and writes `data/`, `scorecard.md` and `changelog.md`. `--input FILE` re-scores saved data without an API request; `--tier pro` uses a Pro key's benchmarks. |
+| `usage.py` | Prints the pace of each subscription. `--refresh` skips the 15-minute cache. |
+| `setup_router.py` | `check`, `init`, `list` and `mark`; see Setup. |
+
+## Your catalog: `routes.json`
+
+`routes.example.json` lists about 50 models across five providers, superseded ones included, since an older model can still be the cheapest that's good enough. Setup copies it to `routes.json`, which stays on your machine. Each model looks like this:
+
+```json
+{
+  "key": "opus-5.5",
+  "name": "Claude Opus 5.5",
+  "vendor": "anthropic",
+  "aa_names": ["claude opus 5.5"],
+  "vision": true,
+  "context_tokens": 1000000,
+  "premium": false,
+  "scarce": false,
+  "routes": [{
+    "provider": "claudeAgent",
+    "model": "claude-opus-5-5",
+    "effort_option": "effort",
+    "effort_values": {"low": "low", "medium": "medium", "high": "high", "max": "max"},
+    "max_level": "max",
+    "fixed_options": {"fastMode": false},
+    "status": "ok",
+    "checked": "2026-12-09",
+    "note": ""
+  }]
+}
+```
+
+- **`aa_names`** ties the entry to Artificial Analysis's model name, lowercased and without the effort suffix.
+- **`routes`** lists every way to reach the model, such as Claude through Claude Code or through Antigravity. The router chooses between them by usage.
+- **`status`** is set by pinging. Only `ok` routes are used.
+- To **add a model**, copy an entry, change its fields, then run "refresh the router". Each refresh lists newly released models from your vendors in `changelog.md`.
+
+## Privacy and network calls
+
+| Destination | When | What is sent |
+|---|---|---|
+| `artificialanalysis.ai` | refresh: 4 requests, about weekly | your AA API key |
+| `api.anthropic.com` | usage check, cached 15 min, only if you route to Claude | your Claude Code login token, read locally |
+| `opencode.ai` | usage check, only if you route to OpenCode Go and a key is found | that key, from OpenCode's `auth.json`, `OPENCODE_API_KEY`, T3 Code's settings or the Keychain |
+
+- Nothing else is contacted, and there is no telemetry. Usage is read only for subscriptions that have working routes in your `routes.json`.
+- Codex usage is read from local files.
+- Keys are never written into this folder.
+- `routes.json`, `data/`, `scorecard.md` and `changelog.md` are git-ignored, so your catalog and usage stay local.
+
+## Updating
+
+```bash
+git -C ~/.agents/skills/model-router pull
+```
+
+Your `routes.json` and data are left alone. To pick up models newly added to `routes.example.json`, copy their entries into your `routes.json`, or rerun `setup_router.py init --force` and ping again.
+
+## Development
+
+```bash
+cd ~/.agents/skills/model-router
+python3 -m unittest discover -s tests -t .
+```
+
+Standard library only. The tests use made-up fixtures and never touch the network.
+
+## Data and attribution
+
+Rankings data comes from **[Artificial Analysis](https://artificialanalysis.ai)**. Their free API requires attribution and allows internal use only. For that reason this repository contains no Artificial Analysis data: each install fetches its own with its own free key. Please don't publish your `scorecard.md` or `data/` folder.
+
+This project is not affiliated with Artificial Analysis, Anthropic, OpenAI, Google or T3. Model names belong to their owners.
+
+## License
+
+[MIT](LICENSE)

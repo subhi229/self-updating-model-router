@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""First-time setup and route bookkeeping for the model router.
+
+  setup_router.py check                       what is set up and what is missing (exit 0 when ready)
+  setup_router.py init [--providers P ...]    create routes.json from routes.example.json
+  setup_router.py list [--status S] [--json]  routes with their lowest-effort options, for pinging
+  setup_router.py mark PROVIDER MODEL STATUS [--note TEXT]   record a ping result
+
+Providers: claudeAgent, codex, cursor, opencode, antigravity. Statuses: ok, failed, blocked, unchecked.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+import time
+from datetime import date
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+
+from mrouter.aa import find_api_key  # noqa: E402
+from mrouter.routes import load_routes, options_for, save_routes  # noqa: E402
+
+PROVIDERS = ("claudeAgent", "codex", "cursor", "opencode", "antigravity")
+STATUSES = ("ok", "failed", "blocked", "unchecked")
+READY_DAYS = 14
+
+
+def cmd_init(root: Path, providers, force: bool) -> int:
+    dest = root / "routes.json"
+    if dest.exists() and not force:
+        print("routes.json already exists; pass --force to replace it", file=sys.stderr)
+        return 1
+    data = json.loads((root / "routes.example.json").read_text())
+    if providers:
+        keep = set(providers)
+        for m in data["models"]:
+            m["routes"] = [r for r in m["routes"] if r["provider"] in keep]
+        data["models"] = [m for m in data["models"] if m["routes"]]
+    dest.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+    n = sum(len(m["routes"]) for m in data["models"])
+    print("wrote routes.json: %d models, %d routes, all unchecked. Next: ping them and mark the results."
+          % (len(data["models"]), n))
+    return 0
+
+
+def _routes(root: Path):
+    path = root / "routes.json"
+    if not path.exists():
+        print("no routes.json: run setup_router.py init first", file=sys.stderr)
+        sys.exit(6)
+    return path, load_routes(path)
+
+
+def cmd_list(root: Path, status, as_json: bool) -> int:
+    _, routes = _routes(root)
+    rows = [{"key": m.key, "name": m.name, "provider": r.provider, "model": r.model,
+             "ping_options": options_for(r, "low"), "status": r.status}
+            for m in routes.models for r in m.routes if status is None or r.status == status]
+    if as_json:
+        print(json.dumps(rows, indent=1))
+    else:
+        for x in rows:
+            print("%-11s %-40s %-9s options %s" % (x["provider"], x["model"], x["status"],
+                                                   json.dumps(x["ping_options"])))
+    return 0
+
+
+def cmd_mark(root: Path, provider: str, model: str, status: str, note: str, day: str) -> int:
+    path, routes = _routes(root)
+    hits = [r for m in routes.models for r in m.routes if r.provider == provider and r.model == model]
+    if not hits:
+        print("no route %s %s in routes.json" % (provider, model), file=sys.stderr)
+        return 1
+    for r in hits:
+        r.status, r.note = status, note
+        r.checked = None if status == "unchecked" else day
+    save_routes(routes, path)
+    print("%s %s: %s" % (provider, model, status))
+    return 0
+
+
+def cmd_check(root: Path, as_json: bool) -> int:
+    report, todo = {}, []
+    key, where = find_api_key()
+    report["aa_key"] = where or "missing"
+    if not key:
+        todo.append("get a free Artificial Analysis API key and store it (README, Setup step 1)")
+    if (root / "routes.json").exists():
+        counts = {}
+        for m in load_routes(root / "routes.json").models:
+            for r in m.routes:
+                counts[r.status] = counts.get(r.status, 0) + 1
+        report["routes"] = counts
+        if not counts.get("ok"):
+            todo.append("ping your routes and mark the ones that answer: setup_router.py list / mark")
+    else:
+        report["routes"] = "missing"
+        todo.append("create routes.json: setup_router.py init [--providers ...]")
+    latest = root / "data" / "aa-latest.json"
+    if latest.exists():
+        fetched = str(json.loads(latest.read_text()).get("fetched_at", ""))[:10]
+        report["scores_fetched"] = fetched
+        try:
+            age = (date.today() - date.fromisoformat(fetched)).days
+        except ValueError:
+            age = None
+        if age is None or age > READY_DAYS:
+            todo.append("scores are old: run refresh.py (pick.py also does this by itself after 7 days)")
+    else:
+        report["scores_fetched"] = "never"
+        todo.append("fetch scores: refresh.py")
+    report["todo"] = todo
+    report["ready"] = not todo
+    if as_json:
+        print(json.dumps(report, indent=1))
+    else:
+        print("Artificial Analysis key: %s" % report["aa_key"])
+        routes = report["routes"]
+        print("routes.json: %s" % (routes if isinstance(routes, str)
+                                   else ", ".join("%d %s" % (n, s) for s, n in sorted(routes.items()))))
+        print("scores fetched: %s" % report["scores_fetched"])
+        print("ready" if not todo else "to do:\n" + "\n".join("- " + t for t in todo))
+    return 0 if not todo else 1
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--root", type=Path, default=ROOT)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("check")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("init")
+    p.add_argument("--providers", nargs="+", choices=PROVIDERS)
+    p.add_argument("--force", action="store_true")
+    p = sub.add_parser("list")
+    p.add_argument("--status", choices=STATUSES)
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("mark")
+    p.add_argument("provider", choices=PROVIDERS)
+    p.add_argument("model")
+    p.add_argument("status", choices=STATUSES)
+    p.add_argument("--note", default="")
+    p.add_argument("--day", default=date.today().isoformat())
+    a = ap.parse_args()
+    if a.cmd == "check":
+        return cmd_check(a.root, a.json)
+    if a.cmd == "init":
+        return cmd_init(a.root, a.providers, a.force)
+    if a.cmd == "list":
+        return cmd_list(a.root, a.status, a.json)
+    return cmd_mark(a.root, a.provider, a.model, a.status, a.note, a.day)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

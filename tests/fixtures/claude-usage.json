@@ -1,0 +1,12 @@
+{
+  "_synthetic": "Shape of the Claude OAuth usage response, trimmed to the fields the reader uses. Values are made up.",
+  "five_hour": null,
+  "seven_day": {
+    "utilization": 30.0,
+    "resets_at": "2026-12-11T11:00:00.355958+00:00"
+  },
+  "seven_day_opus": null,
+  "limits": [
+    {"kind": "weekly_all", "group": "weekly", "percent": 30, "resets_at": "2026-12-11T11:00:00.355958+00:00"}
+  ]
+}
