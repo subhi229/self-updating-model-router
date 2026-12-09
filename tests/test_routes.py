@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mrouter.routes import LEVELS, load_routes, save_routes, subscription_of, options_for
+from mrouter.routes import LEVELS, load_routes, pool_of, save_routes, subscription_of, options_for
 
 ROUTES_JSON = Path(__file__).resolve().parent / "fixtures" / "routes.json"
 EXAMPLE_JSON = Path(__file__).resolve().parent.parent / "routes.example.json"
@@ -67,6 +67,17 @@ class RoutesTest(unittest.TestCase):
             r = _route("claudeAgent", "claude-opus-5-5")
             r.provider = prov
             self.assertEqual(subscription_of(r), sub)
+
+    def test_pool_of_splits_antigravity_by_model_family(self):
+        cases = [("antigravity", "gemini-4-neon", "antigravity-gemini"),
+                 ("antigravity", "gemini-4-carbon", "antigravity-gemini"),
+                 ("antigravity", "claude-opus-5-5", "antigravity-claude-gpt"),
+                 ("antigravity", "claude-sonnet-5-5", "antigravity-claude-gpt"),
+                 ("claudeAgent", "claude-opus-5-5", "claude"),
+                 ("codex", "gpt-6.2-sol", "codex"),
+                 ("opencode", "opencode-go/gemini-4-argon", "opencode-go")]
+        for prov, model, pool in cases:
+            self.assertEqual(pool_of(_route(prov, model)), pool, (prov, model))
 
     def test_options_for(self):
         self.assertEqual(options_for(_route("antigravity", "claude-opus-5-5"), "max"),

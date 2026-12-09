@@ -20,9 +20,9 @@ from mrouter.aa import parse_models  # noqa: E402
 from mrouter.pace import subscription_pace  # noqa: E402
 from mrouter.policy import (DIFFICULTIES, ENVS, choose, council, council_difficulty, eligible,  # noqa: E402
                             match_aa, named_pick, ok_routes)
-from mrouter.routes import load_routes, routed_subscriptions, subscription_of  # noqa: E402
+from mrouter.routes import load_routes, pool_of, routed_subscriptions  # noqa: E402
 from mrouter.scoring import TASK_TYPES  # noqa: E402
-from mrouter.usage_sources import SUBSCRIPTIONS, _from_dict, cached_usage  # noqa: E402
+from mrouter.usage_sources import POOLS, POOLS_OF, SUBSCRIPTIONS, _from_dict, cached_usage  # noqa: E402
 
 STALE_DAYS = 14
 AUTO_REFRESH_DAYS = 7  # older saved scores are re-fetched before picking (4 AA requests)
@@ -104,7 +104,8 @@ def main():
     ap.add_argument("--env", choices=ENVS, default="t3")
     ap.add_argument("--vision", action="store_true")
     ap.add_argument("--min-context", type=int, default=0)
-    ap.add_argument("--exclude-subscription", action="append", default=[], choices=SUBSCRIPTIONS)
+    ap.add_argument("--exclude-subscription", action="append", default=[],
+                    choices=SUBSCRIPTIONS + tuple(p for ps in POOLS_OF.values() for p in ps))
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--root", type=Path, default=ROOT)
     ap.add_argument("--now", type=float)  # tests: fixed clock, no usage refresh, no auto-refresh
@@ -163,8 +164,8 @@ def main():
             fail(5, "no eligible candidates for %s/%s" % (args.type, difficulty))
 
     # Only subscriptions this host can route to matter; a Claude-only setup shouldn't hear about Cursor.
-    relevant = {subscription_of(r) for m in routes.models for r in ok_routes(m, args.env)}
-    unknown = [s for s in SUBSCRIPTIONS if s in relevant and (s not in usage or usage[s].status != "ok")]
+    relevant = {pool_of(r) for m in routes.models for r in ok_routes(m, args.env)}
+    unknown = [s for s in POOLS if s in relevant and (s not in usage or usage[s].status != "ok")]
     if unknown:
         warnings.append("usage unknown for %s" % ", ".join(unknown))
 

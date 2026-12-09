@@ -29,7 +29,7 @@ class PickCliTest(unittest.TestCase):
             {"tier": "free", "fetched_at": FETCHED, "data": sample["data"]}))
         usage = {sub: {"subscription": sub, "status": "ok", "windows": [window(0.3)],
                        "detail": "", "read_at": FETCHED_EPOCH}
-                 for sub in ("claude", "codex", "antigravity")}
+                 for sub in ("claude", "codex", "antigravity-gemini", "antigravity-claude-gpt")}
         usage["cursor"] = {"subscription": "cursor", "status": "unknown", "windows": [],
                            "detail": "no reader", "read_at": FETCHED_EPOCH}
         (self.root / "data/usage.json").write_text(json.dumps({"read_at": FETCHED_EPOCH, "usage": usage}))
@@ -95,7 +95,10 @@ class PickCliTest(unittest.TestCase):
     def test_usage_unknown_warning(self):
         r = self.run_pick("--type", "coding", "--difficulty", "hard", "--json")
         out = json.loads(r.stdout)
-        self.assertTrue(any(w.startswith("usage unknown for") and "cursor" in w for w in out["warnings"]))
+        unknown = [w for w in out["warnings"] if w.startswith("usage unknown for")]
+        self.assertEqual(len(unknown), 1, out["warnings"])
+        self.assertIn("cursor", unknown[0])
+        self.assertNotIn("antigravity", unknown[0])  # both pools have usage in the fixture
 
     def test_council_flag(self):
         r = self.run_pick("--council", "--type", "analysis", "--difficulty", "hard", "--json")
@@ -175,7 +178,18 @@ class PickCliTest(unittest.TestCase):
                           "--exclude-subscription", "antigravity", "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         for p in json.loads(r.stdout)["picks"]:
-            self.assertNotIn(p["subscription"], ("opencode-go", "antigravity"))
+            self.assertNotIn(p["provider"], ("opencode", "antigravity"))
+
+    def test_exclude_one_antigravity_pool(self):
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", "antigravity:claude-opus-5-5",
+                          "--json")
+        self.assertEqual(json.loads(r.stdout)["picks"][0]["subscription"], "antigravity-claude-gpt")
+        r = self.run_pick("--type", "science", "--difficulty", "hard", "--count", "3",
+                          "--exclude-subscription", "antigravity-gemini", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        for p in out["picks"] + out["alternates"]:
+            self.assertNotEqual(p["subscription"], "antigravity-gemini")
 
     def test_env_claude_code(self):
         r = self.run_pick("--type", "coding", "--difficulty", "hard", "--env", "claude-code",

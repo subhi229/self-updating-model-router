@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
 from dataclasses import asdict
@@ -16,8 +17,12 @@ from pathlib import Path
 from typing import Callable, Dict, Iterable, List, Optional
 
 from .pace import SubscriptionUsage, Window
+from .routes import ANTIGRAVITY_POOLS
 
 SUBSCRIPTIONS = ("claude", "codex", "cursor", "opencode-go", "antigravity")
+# Usage is read and balanced per pool; a subscription with several pools lists them here.
+POOLS_OF = {"antigravity": ANTIGRAVITY_POOLS}
+POOLS = tuple(p for s in SUBSCRIPTIONS for p in POOLS_OF.get(s, (s,)))
 SOURCE_TIMEOUT_S = 5
 USAGE_TTL_S = 900
 CODEX_DAYS = 14
@@ -239,15 +244,99 @@ def read_claude(now: float, token_lookup: Optional[Callable[[], Optional[str]]] 
         return _unknown(sub, "read failed: %s" % type(e).__name__, now)
 
 
-def read_antigravity(now: float) -> SubscriptionUsage:
-    return _unknown("antigravity", "not supported: no quota source", now)
+AG_PROFILES = Path.home() / ".t3" / "userdata" / "providers" / "antigravity"
+AG_TOKEN_URL = "https://oauth2.googleapis.com/token"
+AG_ENDPOINTS = {"consumer": "https://daily-cloudcode-pa.googleapis.com",
+                "other": "https://cloudcode-pa.googleapis.com"}
+AG_USER_AGENT = "antigravity/hub/2.24.0 (aidev_client; os_type=darwin; arch=arm64; cl=963137146)"
+AG_BUCKET_POOLS = (("gemini-", ANTIGRAVITY_POOLS[0]), ("3p-", ANTIGRAVITY_POOLS[1]))
+AG_WINDOW_MINUTES = {"5h": 300, "weekly": 10080}
+
+
+def antigravity_profile_dir() -> Optional[Path]:
+    """T3's newest Antigravity sign-in folder (`<profile>/antigravity-acp`)."""
+    dirs = [d for d in AG_PROFILES.glob("*/antigravity-acp") if d.is_dir()]
+    return max(dirs, key=lambda d: d.stat().st_mtime) if dirs else None
+
+
+def _read_json(path: Path) -> Optional[dict]:
+    try:
+        return json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+
+
+def find_antigravity_token(acp_dir: Optional[Path], now: float, opener=urllib.request.urlopen):
+    """(access token, project id, auth method) from T3's Antigravity sign-in, or None.
+    Uses the CLI token while it is valid; otherwise refreshes with `acp_token.json`."""
+    if acp_dir is None:
+        return None
+    cli = _read_json(acp_dir / "antigravity-oauth-token") or {}
+    acp = _read_json(acp_dir / "acp_token.json") or {}
+    project, method = acp.get("project_id") or None, cli.get("auth_method") or "consumer"
+    token = cli.get("token") or {}
+    try:
+        if token.get("access_token") and _parse_iso(token["expiry"]) > now + 60:
+            return token["access_token"], project, method
+    except (KeyError, TypeError, ValueError):
+        pass
+    if not all(acp.get(k) for k in ("client_id", "client_secret", "refresh_token")):
+        return None
+    body = urllib.parse.urlencode({"client_id": acp["client_id"], "client_secret": acp["client_secret"],
+                                   "refresh_token": acp["refresh_token"], "grant_type": "refresh_token"})
+    with opener(urllib.request.Request(AG_TOKEN_URL, data=body.encode()), timeout=SOURCE_TIMEOUT_S) as resp:
+        return json.loads(resp.read())["access_token"], project, method
+
+
+def _antigravity_windows(summary: dict, now: float) -> Dict[str, List[Window]]:
+    buckets = [b for g in summary.get("groups") or [] for b in g.get("buckets") or []]
+    buckets += summary.get("buckets") or []
+    out: Dict[str, List[Window]] = {p: [] for p in ANTIGRAVITY_POOLS}
+    for b in buckets:
+        pool = next((p for prefix, p in AG_BUCKET_POOLS if str(b.get("bucketId", "")).startswith(prefix)), None)
+        minutes = AG_WINDOW_MINUTES.get(b.get("window"))
+        left = b.get("remainingFraction")
+        if b.get("disabled") or pool is None or minutes is None or not isinstance(left, (int, float)):
+            continue
+        # A window that has not started yet comes without a reset time: it would reset a full window from now.
+        resets = _parse_iso(b["resetTime"]) if b.get("resetTime") else now + minutes * 60
+        out[pool].append(Window(window_name(minutes), 1 - max(0.0, min(1.0, float(left))), minutes * 60, resets))
+    return out
+
+
+def read_antigravity(now: float, token_lookup: Optional[Callable[[float], Optional[tuple]]] = None,
+                     opener=urllib.request.urlopen) -> Dict[str, SubscriptionUsage]:
+    """Both Antigravity pools from one quota-summary call. Returns {pool: usage}."""
+    def all_unknown(detail):
+        return {p: _unknown(p, detail, now) for p in ANTIGRAVITY_POOLS}
+    try:
+        found = (token_lookup or (lambda t: find_antigravity_token(antigravity_profile_dir(), t, opener)))(now)
+        if not found:
+            return all_unknown("no Antigravity sign-in")
+        token, project, method = found
+        base = AG_ENDPOINTS["consumer" if method == "consumer" else "other"]
+        req = urllib.request.Request(base + "/v1internal:retrieveUserQuotaSummary",
+                                     data=json.dumps({"project": project} if project else {}).encode(),
+                                     headers={"Authorization": "Bearer " + token, "User-Agent": AG_USER_AGENT,
+                                              "Content-Type": "application/json"})
+        with opener(req, timeout=SOURCE_TIMEOUT_S) as resp:
+            windows = _antigravity_windows(json.loads(resp.read()), now)
+        return {p: SubscriptionUsage(p, "ok", w, "", now) if w else _unknown(p, "no quota data for this pool", now)
+                for p, w in windows.items()}
+    except urllib.error.HTTPError as e:
+        return all_unknown("Antigravity sign-in rejected" if e.code in (401, 403) else "HTTP %d" % e.code)
+    except Exception as e:
+        return all_unknown("read failed: %s" % type(e).__name__)
 
 
 def read_cursor(now: float) -> SubscriptionUsage:
     return _unknown("cursor", "not supported: needs Cursor token", now)
 
 
-def _default_readers() -> Dict[str, Callable[[float], SubscriptionUsage]]:
+Reader = Callable[[float], "SubscriptionUsage | Dict[str, SubscriptionUsage]"]
+
+
+def _default_readers() -> Dict[str, Reader]:
     return {
         "claude": read_claude,
         "codex": lambda now: read_codex(DEFAULT_SESSIONS, now),
@@ -257,10 +346,11 @@ def _default_readers() -> Dict[str, Callable[[float], SubscriptionUsage]]:
     }
 
 
-def read_all(now: float, readers: Optional[Dict[str, Callable[[float], SubscriptionUsage]]] = None,
+def read_all(now: float, readers: Optional[Dict[str, Reader]] = None,
              only: Optional[Iterable[str]] = None) -> Dict[str, SubscriptionUsage]:
-    """Run the readers in parallel. `only` limits them to those subscriptions, so nothing is read or sent
-    for a subscription the user doesn't route to."""
+    """Run the readers in parallel; usage comes back keyed by pool (a reader returns one usage, or
+    {pool: usage} for a subscription with pools). `only` limits them to those subscriptions, so nothing is
+    read or sent for a subscription the user doesn't route to."""
     readers = readers if readers is not None else _default_readers()
     if only is not None:
         keep = set(only)
@@ -272,11 +362,14 @@ def read_all(now: float, readers: Optional[Dict[str, Callable[[float], Subscript
         deadline = time.monotonic() + SOURCE_TIMEOUT_S
         for name, fut in futures.items():
             try:
-                out[name] = fut.result(timeout=max(0.0, deadline - time.monotonic()))
+                got = fut.result(timeout=max(0.0, deadline - time.monotonic()))
+                out.update(got if isinstance(got, dict) else {name: got})
             except FutureTimeout:
-                out[name] = _unknown(name, "timed out after %ds" % SOURCE_TIMEOUT_S, now)
+                out.update({p: _unknown(p, "timed out after %ds" % SOURCE_TIMEOUT_S, now)
+                            for p in POOLS_OF.get(name, (name,))})
             except Exception as e:
-                out[name] = _unknown(name, "read failed: %s" % type(e).__name__, now)
+                out.update({p: _unknown(p, "read failed: %s" % type(e).__name__, now)
+                            for p in POOLS_OF.get(name, (name,))})
     finally:
         ex.shutdown(wait=False, cancel_futures=True)
     return out
@@ -292,13 +385,15 @@ def cached_usage(cache_path: Path, now: float, max_age_s: int = USAGE_TTL_S,
                  only: Optional[Iterable[str]] = None) -> Dict[str, SubscriptionUsage]:
     cache_path = Path(cache_path)
     only = None if only is None else set(only)
+    # `only` names subscriptions; the cache is keyed by pool.
+    pools = None if only is None else {p for s in only for p in POOLS_OF.get(s, (s,))}
     if not refresh:
         try:
             data = json.loads(cache_path.read_text())
             fresh = 0 <= now - data["read_at"] <= max_age_s
-            if fresh and (only is None or only <= set(data["usage"])):
+            if fresh and (pools is None or pools <= set(data["usage"])):
                 usage = {k: _from_dict(v) for k, v in data["usage"].items()}
-                return usage if only is None else {k: v for k, v in usage.items() if k in only}
+                return usage if pools is None else {k: v for k, v in usage.items() if k in pools}
         except Exception:
             pass
     result = reader(now) if only is None else reader(now, only=only)

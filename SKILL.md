@@ -49,12 +49,12 @@ python3 ~/.agents/skills/model-router/pick.py --type TYPE --difficulty LEVEL --e
 ```
 
 - `--env HOST`: where the delegate will run. `t3` (default; T3 Code reaches every provider), `claude-code` (Claude Code's Agent tool: Claude models only), or `codex`, `cursor`, `opencode`, `antigravity` to keep to that host's own models.
-- `--count N`: N parallel delegates, spread across subscriptions.
+- `--count N`: N parallel delegates, spread across subscriptions. Antigravity has two separate quota pools, `antigravity-gemini` (Gemini models) and `antigravity-claude-gpt` (Claude and GPT models); each pool is balanced and spread as its own subscription.
 - `--council`: council review; three vendors' top models at hard (high effort, no premium models). With `--difficulty critical` the council runs at critical (max effort, premium allowed). Pick lines show the difficulty used.
 - `--vision`: the delegate must see images (always for `visual`).
 - `--min-context TOKENS`: large input; about 700 tokens per page.
 - `--model NAME`: a model the user named, as a `routes.json` key (`opus-5.5`), family or name part (`Gemini`: the family's top scorer) or provider model id (`claude-opus-5-5`). `PROVIDER:MODEL` (`antigravity:claude-opus-5-5`; `claude` and `chatgpt` work as providers too) uses only that provider's route. Keep `--type` and `--difficulty` (sets effort).
-- `--exclude-subscription S`: skip `claude`, `codex`, `cursor`, `opencode-go` or `antigravity`; ignored with `--model`.
+- `--exclude-subscription S`: skip `claude`, `codex`, `cursor`, `opencode-go`, `antigravity` (both pools), `antigravity-gemini` or `antigravity-claude-gpt`; ignored with `--model`.
 
 If the saved scores are 7 or more days old, `pick.py` fetches fresh ones first (one stderr line says so). Each pick prints `TYPE/LEVEL → MODEL via PROVIDER (MODEL_ID) options {…} — reason`, then `alternates:` and `warning:` lines.
 
@@ -81,7 +81,7 @@ Before delegating, print each pick line verbatim as one line, prefixed `Routing:
 
 1. Retry once one effort step up: rerun with `--model MODEL --difficulty NEXT_LEVEL`. Skip on rate-limit or quota errors, or at critical.
 2. If the user named the model: stop and report the task blocked. Never move to an alternate.
-3. Otherwise rerun the original command with `--exclude-subscription` set to the failed pick's subscription (`--json` field `subscription`) and use its first pick. Exit 5 here means blocked.
+3. Otherwise rerun the original command with `--exclude-subscription` set to the failed pick's `--json` field `subscription`, copied exactly (an Antigravity pick gives its pool, so the other pool stays usable). An Antigravity error that is not a quota or rate-limit error (sign-in, outage) takes `antigravity` instead. Use its first pick. Exit 5 here means blocked.
 4. Then report the task blocked.
 
 Always tell the user about any spillover.

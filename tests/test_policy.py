@@ -92,18 +92,19 @@ class PolicyTests(unittest.TestCase):
         self.assertIsNone(got["neon"].intelligence)
 
     def test_hard_band_balances_by_pace(self):
-        u = usage(codex=1.2, antigravity=0.3, claude=0.1)
+        u = usage(codex=1.2, antigravity_gemini=0.3, claude=0.1)
         picks, alts, warnings = choose(CODING, "hard", self.cands("hard"), u, NOW, "t3")
         self.assertEqual(keys(picks), ["neon"])
         self.assertEqual(picks[0].provider, "antigravity")
         self.assertEqual(picks[0].options, {"thought_level": "high"})
         self.assertEqual(picks[0].reason,
-                         "score 61 (overall); within 3 of top 62; antigravity pace 0.30")
+                         "score 61 (overall); within 3 of top 62; antigravity-gemini pace 0.30")
+        self.assertEqual(picks[0].subscription, "antigravity-gemini")
         self.assertEqual(keys(alts), ["sol"])  # opus at 58 is outside the 3-point band
         self.assertEqual(warnings, [])
 
     def test_routine_band_and_cost_tiebreak(self):
-        u = usage(codex=0.42, antigravity=0.44, claude=0.9)
+        u = usage(codex=0.42, antigravity_gemini=0.44, claude=0.9)
         picks, _, _ = choose(CODING, "routine", self.cands("routine"), u, NOW, "t3")
         self.assertEqual(keys(picks), ["neon"])  # pace 0.44 ties 0.42 in one bucket; neon is cheaper
         self.assertAlmostEqual(picks[0].pace, 0.44)
@@ -128,7 +129,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_quick_floor(self):
         aa_by_key = {"sol": aa("sol", 24.0, 0.1), "neon": aa("neon", 25.0, 3.0)}
-        u = usage(codex=0.1, antigravity=0.9)
+        u = usage(codex=0.1, antigravity_gemini=0.9)
         cands = self.cands("quick", aa_by_key, task=TASK_TYPES["quick"])
         self.assertEqual(keys(cands), ["sol", "neon"])
         picks, alts, _ = choose(TASK_TYPES["quick"], "quick", cands, u, NOW, "t3", count=2)
@@ -138,7 +139,7 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("cheapest above floor", picks[0].reason)
 
     def test_count_spreads_subscriptions(self):
-        u = usage(claude=0.5, codex=0.5, antigravity=0.5)  # opencode-go unknown
+        u = usage(claude=0.5, codex=0.5, antigravity_gemini=0.5)  # opencode-go unknown
         cands = self.cands("critical", aa_for(opus=(64.0, 2.0)))
         picks, alts, _ = choose(CODING, "critical", cands, u, NOW, "t3", count=3)
         self.assertEqual(keys(picks), ["fable", "sol", "neon"])  # opus skipped: claude used
@@ -149,16 +150,16 @@ class PolicyTests(unittest.TestCase):
 
     def test_all_near_limit_still_picks(self):
         # A near-limit subscription is skipped when others qualify.
-        u = usage(codex=(0.92, 0.99), antigravity=1.2, claude=0.2)
+        u = usage(codex=(0.92, 0.99), antigravity_gemini=1.2, claude=0.2)
         picks, _, warnings = choose(CODING, "hard", self.cands("hard"), u, NOW, "t3")
         self.assertEqual((keys(picks), warnings), (["neon"], []))
         # Every subscription at 95%: still one pick, with a warning.
-        u = usage(claude=1.9, codex=1.9, antigravity=1.9, opencode_go=1.9)
+        u = usage(claude=1.9, codex=1.9, antigravity_gemini=1.9, antigravity_claude_gpt=1.9, opencode_go=1.9)
         picks, _, warnings = choose(CODING, "hard", self.cands("hard"), u, NOW, "t3")
         self.assertEqual(len(picks), 1)
         self.assertEqual(warnings, ["all candidates near limit"])
         # Only the band's subscriptions near limit: the band still yields a pick.
-        u = usage(codex=1.9, antigravity=1.9, claude=0.2)
+        u = usage(codex=1.9, antigravity_gemini=1.9, claude=0.2)
         picks, _, warnings = choose(CODING, "hard", self.cands("hard"), u, NOW, "t3")
         self.assertIn(keys(picks)[0], ("sol", "neon"))
         self.assertEqual(warnings, ["all candidates near limit"])
@@ -167,23 +168,56 @@ class PolicyTests(unittest.TestCase):
         cands = self.cands("routine", aa_for(opus=(None, 2.0), sol=(62.0, None), neon=(61.0, 1.0)))
         self.assertEqual(keys(cands), ["sol", "neon"])
         self.assertIsNone(cands[0].cost)
-        u = usage(codex=0.42, antigravity=0.44, claude=0.1)
+        u = usage(codex=0.42, antigravity_gemini=0.44, claude=0.1)
         picks, alts, _ = choose(CODING, "routine", cands, u, NOW, "t3")
         self.assertEqual(keys(picks), ["neon"])
         self.assertEqual(keys(alts), ["sol"])
 
     def test_route_choice_by_pace_and_level(self):
         opus = self.model("opus")
-        u = usage(claude=0.8, antigravity=0.3)
+        u = usage(claude=0.8, antigravity_claude_gpt=0.3)
         self.assertEqual(best_route(opus, "high", "t3", u, NOW).provider, "antigravity")
         self.assertEqual(best_route(opus, "max", "t3", u, NOW).provider, "claudeAgent")
         # Claude near its limit (low pace late in the window): skipped unless it is the only route.
-        u = usage(claude=(0.92, 0.99), antigravity=1.2)
+        u = usage(claude=(0.92, 0.99), antigravity_claude_gpt=1.2)
         self.assertEqual(best_route(opus, "high", "t3", u, NOW).provider, "antigravity")
         self.assertEqual(best_route(opus, "max", "t3", u, NOW).provider, "claudeAgent")
 
+    def test_antigravity_pools_balance_separately(self):
+        opus = self.model("opus")
+        # A near-limit Gemini pool does not push Opus off Antigravity's untouched Claude and GPT pool.
+        u = usage(claude=0.9, antigravity_gemini=(0.95, 0.5), antigravity_claude_gpt=0.0)
+        self.assertEqual(best_route(opus, "high", "t3", u, NOW).provider, "antigravity")
+        # A near-limit Claude and GPT pool sends Opus home but leaves Neon's Gemini pool clear.
+        u = usage(claude=0.9, antigravity_gemini=0.1, antigravity_claude_gpt=(0.95, 0.5))
+        self.assertEqual(best_route(opus, "high", "t3", u, NOW).provider, "claudeAgent")
+        picks, _, _ = choose(CODING, "hard", self.cands("hard"), u, NOW, "t3")
+        self.assertEqual((keys(picks), picks[0].subscription), (["neon"], "antigravity-gemini"))
+
+    def test_exclude_one_antigravity_pool(self):
+        opus = self.model("opus")
+        u = usage(claude=0.9, antigravity_claude_gpt=0.1)
+        self.assertNotIn("neon", keys(self.cands("hard", exclude_subscriptions=["antigravity-gemini"])))
+        self.assertEqual(best_route(opus, "high", "t3", u, NOW,
+                                    exclude_subscriptions=["antigravity-gemini"]).provider, "antigravity")
+        self.assertEqual(best_route(opus, "high", "t3", u, NOW,
+                                    exclude_subscriptions=["antigravity-claude-gpt"]).provider, "claudeAgent")
+        self.assertIn("neon", keys(self.cands("hard", exclude_subscriptions=["antigravity-claude-gpt"])))
+        # "antigravity" excludes both pools.
+        self.assertEqual(best_route(opus, "high", "t3", u, NOW,
+                                    exclude_subscriptions=["antigravity"]).provider, "claudeAgent")
+        self.assertNotIn("neon", keys(self.cands("hard", exclude_subscriptions=["antigravity"])))
+
+    def test_count_spreads_across_both_antigravity_pools(self):
+        u = usage(claude=1.5, codex=1.5, antigravity_gemini=0.1, antigravity_claude_gpt=0.1)
+        cands = self.cands("hard", aa_for(opus=(61.0, 2.0)))
+        picks, _, _ = choose(CODING, "hard", cands, u, NOW, "t3", count=2)
+        self.assertEqual([(p.model_key, p.provider, p.subscription) for p in picks],
+                         [("neon", "antigravity", "antigravity-gemini"),
+                          ("opus", "antigravity", "antigravity-claude-gpt")])
+
     def test_env_claude_code(self):
-        u = usage(claude=0.9, antigravity=0.1, codex=0.1)
+        u = usage(claude=0.9, antigravity_gemini=0.1, codex=0.1)
         cands = self.cands("hard", env="claude-code")
         self.assertEqual(keys(cands), ["opus"])
         picks, _, _ = choose(CODING, "hard", cands, u, NOW, "claude-code")
@@ -199,7 +233,7 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("opus", big)
 
     def test_council_three_vendors(self):
-        u = usage(claude=0.5, codex=0.5, antigravity=0.5)
+        u = usage(claude=0.5, codex=0.5, antigravity_gemini=0.5)
         picks, warnings = council(CODING, self.cands("hard"), u, NOW, "t3")
         self.assertEqual(keys(picks), ["opus", "sol", "neon"])
         self.assertEqual(warnings, [])
@@ -216,7 +250,7 @@ class PolicyTests(unittest.TestCase):
                          (["opus", "sol"], ["council has fewer than 3 vendors"]))
 
     def test_council_critical_allows_premium_at_max(self):
-        u = usage(claude=0.5, codex=0.5, antigravity=0.5)
+        u = usage(claude=0.5, codex=0.5, antigravity_gemini=0.5)
         picks, warnings = council(CODING, self.cands("critical"), u, NOW, "t3", difficulty="critical")
         self.assertEqual((keys(picks), warnings), (["fable", "sol", "neon"], []))
         self.assertEqual([p.options for p in picks],
@@ -228,12 +262,12 @@ class PolicyTests(unittest.TestCase):
                 self.assertEqual(list(p.options.values()), ["high"], d)
 
     def test_council_respects_exclusions(self):
-        u = usage(antigravity=0.2, claude=0.8)
+        u = usage(antigravity_gemini=0.2, claude=0.8)
         cands = self.cands("hard", exclude_subscriptions=["antigravity"])
         self.assertEqual(keys(cands), ["opus", "sol", "kimi"])
         picks, _ = council(CODING, cands, u, NOW, "t3", exclude_subscriptions=["antigravity"])
         self.assertEqual(keys(picks), ["opus", "sol", "kimi"])
-        self.assertNotIn("antigravity", [p.subscription for p in picks])
+        self.assertNotIn("antigravity", [p.provider for p in picks])
 
     def test_named_pick(self):
         p = named_pick(self.routes, "fable", "routine", "t3", {}, NOW)
@@ -268,13 +302,13 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(key_of("opencode-go/kimi"), "kimi")
 
     def test_named_pick_provider_prefix(self):
-        u = usage(claude=0.1, antigravity=0.9)  # pace alone would choose claudeAgent
+        u = usage(claude=0.1, antigravity_claude_gpt=0.9)  # pace alone would choose claudeAgent
         p = named_pick(self.routes, "antigravity:claude-opus", "hard", "t3", u, NOW)
         self.assertEqual((p.model_key, p.provider, p.options),
                          ("opus", "antigravity", {"thought_level": "high"}))
         p = named_pick(self.routes, "antigravity:opus", "critical", "t3", u, NOW)  # no max route: stays put
         self.assertEqual((p.provider, p.options), ("antigravity", {"thought_level": "high"}))
-        u = usage(claude=0.9, antigravity=0.1)
+        u = usage(claude=0.9, antigravity_claude_gpt=0.1)
         self.assertEqual(named_pick(self.routes, "claude:opus", "hard", "t3", u, NOW).provider, "claudeAgent")
         self.assertEqual(named_pick(self.routes, "claudeAgent:Claude Opus", "hard", "t3", u, NOW).provider,
                          "claudeAgent")
