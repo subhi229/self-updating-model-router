@@ -466,6 +466,32 @@ class EffortTests(unittest.TestCase):
             self.assertNotIn("kimi", keys(picks) + keys(alts), difficulty)
         self.assertEqual(named_pick(self.routes, "kimi", "hard", "t3", {}, NOW).options, {"variant": "max"})
 
+    def test_the_ceiling_applies_to_what_the_route_sends(self):
+        # Some providers have no high setting, so the catalog maps high to their xhigh. Hard work runs at medium there.
+        for r in self.routes.models[4].routes:
+            r.effort_values.update(high="xhigh", xhigh="xhigh", max="xhigh")
+        u = usage(opencode_go=0.1)
+        picks, _, _ = self.choose("hard", {"Kimi Pro": dict(max=(61.0, 0.3))}, u)
+        self.assertEqual((picks[0].level, picks[0].options), ("medium", {"variant": "medium"}))
+        picks, _, _ = self.choose("hard", {"Kimi Pro": dict(medium=(58.0, 0.2), high=(61.0, 0.3))}, u)
+        self.assertEqual((picks[0].level, picks[0].options, picks[0].score), ("medium", {"variant": "medium"}, 58.0))
+
+    def test_band_uses_the_next_effort_in_range_when_none_is_scored_at_its_own(self):
+        # AA ran Sol only at high and max: routine has no medium score to measure against, so it measures at high.
+        picks, _, _ = self.choose("routine", {"GPT Sol": dict(high=(54.0, 0.5), max=(56.0, 0.9))}, {})
+        self.assertEqual((keys(picks), picks[0].level, picks[0].score), (["sol"], "high", 54.0))
+
+    def test_task_score_counts_on_a_row_without_an_overall_score(self):
+        legal = TASK_TYPES["legal"]
+        aa_rows = [AAModel(id=f"sol-{e}", slug="sol", name=f"GPT Sol ({e.title()})", base_name="gpt sol", creator="c",
+                           intelligence=i, capabilities={"legal": v}, benchmarks={}, cost_per_task=1.0,
+                           cost_estimated=False, price_in=None, price_out=None)
+                   for e, i, v in (("high", None, 40.0), ("max", 60.0, 90.0))]
+        cands = eligible(legal, "hard", self.routes, match_aa(self.routes, aa_rows), "t3",
+                         efforts_by_key=match_efforts(self.routes, aa_rows))
+        picks, _, _ = choose(legal, "hard", cands, {}, NOW, "t3")
+        self.assertEqual((picks[0].level, picks[0].score), ("high", 40.0))
+
     def test_next_level_is_the_next_effort_that_changes_what_is_sent(self):
         r = self.routes
         self.assertEqual(named_pick(r, "neon", "routine", "t3", {}, NOW).next_level, "high")
@@ -500,7 +526,11 @@ class EffortTests(unittest.TestCase):
                               benchmarks={}, cost_per_task=1.0, cost_estimated=False, price_in=None,
                               price_out=None)])
         got = match_efforts(routes, aa_rows)
-        self.assertEqual(sorted(got), ["opus", "sol"])  # Kimi has one scored effort: not per-effort
+        self.assertEqual(sorted(got), ["kimi", "opus", "sol"])  # rows without an overall score are kept
+        self.assertIsNone(got["kimi"]["low"].intelligence)
+        cands = eligible(CODING, "hard", routes, match_aa(routes, aa_rows), "t3", efforts_by_key=got)
+        self.assertEqual({c.model.key: sorted(c.efforts) for c in cands if c.model.key == "kimi"},
+                         {"kimi": []})  # Kimi has one scored effort: not per-effort
         self.assertEqual(sorted(got["opus"]), sorted(LEVELS))
         self.assertEqual(got["opus"]["high"].intelligence, 44.0)  # the non-reasoning row is not an effort
         self.assertEqual(got["sol"]["xhigh"].intelligence, 56.0)  # duplicates: the best-scoring row

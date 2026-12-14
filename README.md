@@ -77,10 +77,11 @@ flowchart LR
 
 Artificial Analysis scores most models at several effort levels, and a model's score can fall by 20 points or more between its highest and lowest effort. How far it falls differs from model to model. So each model is scored at the effort it would actually run at, not at its best.
 
-- **Cheapest effort that qualifies.** A model runs at the effort with the lowest cost per task that keeps it in the difficulty's band: quick work at low or medium, routine and hard work at medium or high. That is usually the lowest qualifying effort. Where a lower effort costs more per task, the cheaper higher one wins. Models that qualify at neither are left out.
+- **Cheapest effort that qualifies.** A model runs at the effort with the lowest cost per task that keeps it in the difficulty's band: quick work at low or medium, routine and hard work at medium or high. The band is measured at the difficulty's own effort (at the other one when Artificial Analysis scored no candidate there). That is usually the lowest qualifying effort. Where a lower effort costs more per task, the cheaper higher one wins. Models that qualify at neither are left out.
 - **Low is for quick work only.** At low effort a model often needs retries and follow-ups that cost more than it saved.
 - **Critical runs at xhigh** and takes the best score there.
-- **Max is never picked by itself**, even on a route whose provider sends max for a lower level. It typically costs far more than xhigh for a few points at most. Ask for it by naming the model: `pick.py --model opus-5.5 --effort max`.
+- **The top effort counts what the provider is sent.** Where a provider has no setting for a level and the route maps it to a higher one (high to xhigh, say), the pick runs a level lower, or skips the route.
+- **Max is never picked by itself.** It typically costs far more than xhigh for a few points at most. Ask for it by naming the model: `pick.py --model opus-5.5 --effort max`.
 - **Skipped efforts.** Where Artificial Analysis didn't score an effort, a model is scored there with its next lower effort's score and its next higher effort's cost.
 - **Models scored at only one effort** use that score at every effort and run at the difficulty's own effort: low, medium, high or xhigh. That row is often their highest effort, so they can look stronger at lower efforts than they are.
 - **Councils** run every member at the council's effort (high, or xhigh at critical) and rank members by their score there. Named models run at the difficulty's own effort unless you pass `--effort`.

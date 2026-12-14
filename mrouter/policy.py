@@ -13,9 +13,9 @@ DIFFICULTIES = ("quick", "routine", "hard", "critical")
 # Each difficulty's own effort: routine and hard bands are measured at it, and named picks and councils run at it.
 EFFORT_FOR = {"quick": "low", "routine": "medium", "hard": "high", "critical": "xhigh"}
 # The efforts a ranked pick may run a model at: the cheapest one that clears the bar. Low only for quick work, as
-# it often costs more in retries than it saves; xhigh only for critical. Max is never picked by itself, even where
-# a provider maps a lower level to it: it typically costs far more than xhigh for a few points at most. A named
-# pick can ask for it.
+# it often costs more in retries than it saves; xhigh only for critical. The top applies to what a route sends, so
+# max is never picked by itself, even where a provider maps a lower level to it: it typically costs far more than
+# xhigh for a few points at most. A named pick can ask for it.
 EFFORT_RANGE = {"quick": ("low", "medium"), "routine": ("medium", "high"), "hard": ("medium", "high"),
                 "critical": ("xhigh", "xhigh")}
 BAND = {"routine": 5.0, "hard": 3.0}
@@ -94,16 +94,18 @@ def match_aa(routes: Routes, aa_models: List[AAModel]) -> Dict[str, AAModel]:
 
 
 def match_efforts(routes: Routes, aa_models: List[AAModel]) -> Dict[str, Dict[str, AAModel]]:
-    """AA rows by the effort they were run at, for models AA scored at two or more efforts. Among rows for the
-    same effort the best-scoring one counts. Other models are scored by their best row (`match_aa`)."""
+    """AA rows by the effort they were run at, for models AA ran at two or more efforts. Among rows for the same
+    effort the best-scoring one counts. `eligible` keeps those that score for the task. Other models are scored by
+    their best row (`match_aa`)."""
+    def rank(a: AAModel) -> Tuple[bool, float]:
+        return a.intelligence is not None, a.intelligence or 0.0
+
     out: Dict[str, Dict[str, AAModel]] = {}
     for m in routes.models:
         by: Dict[str, AAModel] = {}
         for a in aa_models:
-            if a.base_name not in m.aa_names or a.intelligence is None:
-                continue
-            effort = effort_of(a.name)
-            if effort and (effort not in by or a.intelligence > by[effort].intelligence):
+            effort = effort_of(a.name) if a.base_name in m.aa_names else None
+            if effort and (effort not in by or rank(a) > rank(by[effort])):
                 by[effort] = a
         if len(by) >= 2:
             out[m.key] = by
@@ -182,21 +184,27 @@ def _score_at(c: Candidate, route: Route, level: str) -> Optional[Scored]:
     return replace(lower[-1], cost=higher[0].cost) if higher else lower[-1]
 
 
-def _sends_max(route: Route, level: str) -> bool:
-    return bool(route.effort_option) and effort_value(route, level) == "max"
+def _range(difficulty: str) -> List[str]:
+    lo, hi = EFFORT_RANGE[difficulty]
+    return list(LEVELS[LEVELS.index(lo):LEVELS.index(hi) + 1])
 
 
-def _levels(c: Candidate, route: Route, difficulty: str, fixed: Optional[str] = None) -> List[str]:
-    """Levels an automatic pick may run `c` at on `route`: `fixed`, or with per-effort scores the difficulty's
-    range, or else its own level. Never one the route sends as max."""
-    if fixed:
-        levels = [fixed]
-    elif c.efforts and route.effort_option:
-        lo, hi = EFFORT_RANGE[difficulty]
-        levels = list(LEVELS[LEVELS.index(lo):LEVELS.index(hi) + 1])
-    else:
-        levels = [EFFORT_FOR[difficulty]]
-    return [lvl for lvl in levels if not _sends_max(route, lvl)]
+def _sends_too_much(route: Route, level: str, difficulty: str) -> bool:
+    """Whether `route` sends more than the difficulty's top effort at `level`, as a provider that has no high
+    setting does when it maps high to its xhigh."""
+    sent = effort_value(route, level) if route.effort_option else ""
+    return sent in EFFORTS and EFFORTS.index(sent) > EFFORTS.index(EFFORT_RANGE[difficulty][1])
+
+
+def _levels(c: Candidate, route: Route, difficulty: str, fixed: bool = False) -> List[str]:
+    """Levels an automatic pick may run `c` at on `route`, never sending more than the difficulty's top effort.
+    With per-effort scores, unless `fixed` (councils): the whole range. Otherwise the difficulty's own level, or the
+    range's other level when the route would send too much at it."""
+    ok = [lvl for lvl in _range(difficulty) if not _sends_too_much(route, lvl, difficulty)]
+    if c.efforts and route.effort_option and not fixed:
+        return ok
+    own = EFFORT_FOR[difficulty]
+    return [lvl for lvl in [own] + [x for x in reversed(ok) if x != own] if lvl in ok][:1]
 
 
 def _cost(s: Scored) -> float:
@@ -205,10 +213,16 @@ def _cost(s: Scored) -> float:
 
 def _band_top(difficulty: str, candidates: List[Candidate], env: str,
               exclude_subscriptions: Sequence[str]) -> Optional[float]:
-    """The best score at the difficulty's own effort. A model AA scored at one effort counts with that row."""
-    level = EFFORT_FOR[difficulty]
-    return max((s.score for c in candidates for r in ok_routes(c.model, env, exclude_subscriptions)
-                if not _sends_max(r, level) for s in [_score_at(c, r, level)] if s is not None), default=None)
+    """The best score at the difficulty's own effort, or at the range's other effort when AA scored no candidate
+    at it. A model AA scored at one effort counts with that row."""
+    own = EFFORT_FOR[difficulty]
+    for level in [own] + [x for x in _range(difficulty) if x != own]:
+        top = max((s.score for c in candidates for r in ok_routes(c.model, env, exclude_subscriptions)
+                   if not _sends_too_much(r, level, difficulty) for s in [_score_at(c, r, level)] if s is not None),
+                  default=None)
+        if top is not None:
+            return top
+    return None
 
 
 def _passes(difficulty: str, s: Scored, top: Optional[float]) -> bool:
@@ -221,10 +235,11 @@ def _passes(difficulty: str, s: Scored, top: Optional[float]) -> bool:
 
 def _route_ranked(candidates: List[Candidate], difficulty: str, top: Optional[float], env: str,
                   usage: Dict[str, SubscriptionUsage], now: float, exclude_subscriptions: Sequence[str],
-                  fixed: Optional[str] = None) -> List[_Routed]:
+                  fixed: bool = False) -> List[_Routed]:
     """Each candidate on its best route, at the cheapest effort that passes the difficulty's bar (ties: the lower
-    effort), or at `fixed` with no bar (councils). Candidates that pass on no route are left out."""
-    by_score = difficulty == "critical" or fixed is not None
+    effort), or, when `fixed` (councils), at the difficulty's own effort with no bar. Candidates that pass on no
+    route are left out."""
+    by_score = difficulty == "critical" or fixed
     out: List[_Routed] = []
     for i, c in enumerate(candidates):
         best = None
@@ -332,14 +347,13 @@ def council_difficulty(difficulty: str) -> str:
 def council(task: TaskType, candidates: List[Candidate], usage: Dict[str, SubscriptionUsage], now: float, env: str,
             vendors: Sequence[str] = ("anthropic", "openai", "google"), *,
             exclude_subscriptions: Sequence[str] = (), difficulty: str = "hard") -> Tuple[List[Pick], List[str]]:
-    """Top scorer per vendor, scored at the council's effort. Below critical: high effort, premium dropped; pass
+    """Top scorer per vendor, scored at the council's effort (one lower where a route would send more). Below critical: high effort, premium dropped; pass
     `eligible(task, "hard", ...)`. At critical: xhigh effort, premium allowed; pass `eligible(task, "critical", ...)`.
     Use the same exclusions."""
     run_at = council_difficulty(difficulty)
     critical = run_at == "critical"
-    level = EFFORT_FOR[run_at]
     routed = _route_ranked([c for c in candidates if critical or not c.model.premium], run_at, None, env, usage,
-                           now, exclude_subscriptions, fixed=level)
+                           now, exclude_subscriptions, fixed=True)
     ranked = sorted(routed, key=lambda r: (-r.scored.score, r.pace, r.idx))
     chosen: List[_Routed] = []
     for v in vendors:

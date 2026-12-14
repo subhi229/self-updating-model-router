@@ -99,8 +99,8 @@ def cmd_check(root: Path, as_json: bool) -> int:
         if not counts.get("ok"):
             todo.append("ping your routes and mark the ones that answer: setup_router.py list / mark")
         if no_xhigh:
-            todo.append("%d routes have no xhigh effort value and run critical work at high: refresh the router to "
-                        "add them (README, Updating)" % no_xhigh)
+            todo.append("%d routes have no xhigh effort value: refresh the router to add them (README, Updating)"
+                        % no_xhigh)
     else:
         report["routes"] = "missing"
         todo.append("create routes.json: setup_router.py init [--providers ...]")

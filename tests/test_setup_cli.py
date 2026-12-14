@@ -93,7 +93,9 @@ class SetupCliTest(unittest.TestCase):
                 rt["effort_values"].pop("xhigh", None)
         (self.root / "routes.json").write_text(json.dumps(data))
         out = json.loads(self.run_setup("check", "--json").stdout)
-        self.assertTrue(any("xhigh" in t and "refresh the router" in t for t in out["todo"]), out["todo"])
+        todo = [t for t in out["todo"] if "xhigh" in t]
+        self.assertEqual(len(todo), 1, out["todo"])
+        self.assertIn("routes have no xhigh effort value: refresh the router to add them", todo[0])
 
     def test_check_with_key_file(self):
         key = self.root / "config" / "model-router" / "aa-api-key"

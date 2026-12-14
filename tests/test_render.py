@@ -25,8 +25,8 @@ class RenderTest(unittest.TestCase):
     def test_render_has_attribution_and_sections(self):
         self.assertIn(ATTRIBUTION, self.text)
         self.assertIn("Synthetic test data — run refresh.py with a real API key.", self.text)
-        self.assertIn("Rankings use each model's highest-scoring AA row, usually its top effort; picks use its "
-                      "score at the effort it runs at.", self.text)
+        self.assertIn("Rankings use each model's AA row with the highest overall intelligence index, usually its "
+                      "top effort; picks use its score at the effort it runs at.", self.text)
         for h in ("## Picks", "## Rankings", "## Unmatched"):
             self.assertIn(h, self.text)
         unmatched = self.text.split("## Unmatched")[1]
