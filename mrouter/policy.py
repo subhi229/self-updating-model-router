@@ -162,12 +162,12 @@ def eligible(task: TaskType, difficulty: str, routes: Routes, aa_by_key: Dict[st
             s, src = task_score(row, task, elo)
             if s is not None:
                 efforts[effort] = Scored(s, src, row.cost_per_task, row.intelligence, effort)
-        efforts = efforts if len(efforts) >= 2 else {}
         score, source = task_score(aa, task, elo)
         cost = aa.cost_per_task
         if score is None and efforts:  # the best row has no score for this task, but its effort rows do
             best = max(efforts.values(), key=lambda s: s.score)
             score, source, cost = best.score, best.source, best.cost
+        efforts = efforts if len(efforts) >= 2 else {}
         if (score is None
                 or (m.premium and difficulty != "critical")
                 or (m.scarce and difficulty not in ("hard", "critical"))
@@ -210,14 +210,14 @@ def _range(difficulty: str) -> List[str]:
 
 
 def _route_levels(route: Route, difficulty: str) -> List[str]:
-    """The difficulty's levels whose value on `route` stays within its range. A provider with no high setting may
-    map high to its xhigh, one with no medium setting medium to its low. A route that can't reach the range's
+    """The difficulty's levels whose value on `route` stays within its range (thinking budgets count as the
+    level they stand for, `_aa_effort`). A provider with no high setting may map high to its xhigh, one with no
+    medium setting medium to its low. A route that can't reach the range's
     bottom (one that tops out at high, at critical) keeps its levels: it sends its best."""
     lo, hi = (EFFORTS.index(e) for e in EFFORT_RANGE[difficulty])
 
     def sent(lvl: str) -> Optional[int]:
-        v = effort_value(route, lvl) if route.effort_option else ""
-        return EFFORTS.index(v) if v in EFFORTS else None
+        return EFFORTS.index(_aa_effort(route, lvl)) if route.effort_option else None
 
     ok = [lvl for lvl in _range(difficulty) if sent(lvl) is None or sent(lvl) <= hi]
     return [lvl for lvl in ok if sent(lvl) is None or sent(lvl) >= lo] or ok

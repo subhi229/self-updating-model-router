@@ -520,6 +520,15 @@ class EffortTests(unittest.TestCase):
             picks, _, _ = self.choose(difficulty, {"GPT Sol": sol}, {})
             self.assertEqual((picks[0].level, picks[0].options), ("high", {"reasoningEffort": "high"}), difficulty)
 
+    def test_budget_routes_keep_to_the_range_too(self):
+        # Low and medium send the same budget, so medium is really low: routine and hard send high's budget.
+        for r in self.routes.models[2].routes:
+            r.effort_values.update(low="1024", medium="1024", high="16384", xhigh="16384", max="16384")
+        sol = dict(low=(59.0, 0.1), high=(60.0, 0.5))
+        for difficulty in ("routine", "hard"):
+            picks, _, _ = self.choose(difficulty, {"GPT Sol": sol}, {})
+            self.assertEqual((picks[0].level, picks[0].options), ("high", {"reasoningEffort": "16384"}), difficulty)
+
     def test_effort_rows_count_whatever_order_aa_lists_them_in(self):
         legal = TASK_TYPES["legal"]
 
@@ -529,7 +538,8 @@ class EffortTests(unittest.TestCase):
                            cost_per_task=1.0, cost_estimated=False, price_in=None, price_out=None)
 
         for aa_rows in ([row("low", None), row("medium", 75.0), row("high", 80.0)],
-                        [row("high", 80.0), row("medium", 75.0), row("low", None)]):
+                        [row("high", 80.0), row("medium", 75.0), row("low", None)],
+                        [row("low", None), row("high", 80.0)], [row("high", 80.0), row("low", None)]):
             cands = eligible(legal, "hard", self.routes, match_aa(self.routes, aa_rows), "t3",
                              efforts_by_key=match_efforts(self.routes, aa_rows))
             picks, _, _ = choose(legal, "hard", cands, {}, NOW, "t3")
