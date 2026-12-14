@@ -82,7 +82,7 @@ Artificial Analysis scores most models at several effort levels, and a model's s
 - **Critical runs at xhigh** and takes the best score there.
 - **The top effort counts what the provider is sent.** Where a provider has no setting for a level and the route maps it to a higher one (high to xhigh, say), the pick runs a level lower, or skips the route.
 - **Max is never picked by itself.** It typically costs far more than xhigh for a few points at most. Ask for it by naming the model: `pick.py --model opus-5.5 --effort max`.
-- **Skipped efforts.** Where Artificial Analysis didn't score an effort, a model is scored there with its next lower effort's score and its next higher effort's cost.
+- **Skipped efforts.** Where Artificial Analysis didn't score an effort, a model is scored there with its next lower effort's score and its next higher effort's cost. With no lower effort scored, it is left out at that effort.
 - **Models scored at only one effort** use that score at every effort and run at the difficulty's own effort: low, medium, high or xhigh. That row is often their highest effort, so they can look stronger at lower efforts than they are.
 - **Councils** run every member at the council's effort (high, or xhigh at critical) and rank members by their score there. Named models run at the difficulty's own effort unless you pass `--effort`.
 
@@ -348,7 +348,7 @@ git -C ~/.agents/skills/model-router pull
 
 Your `routes.json` and data are left alone. To pick up models newly added to `routes.example.json`, copy their entries into your `routes.json`, or rerun `setup_router.py init --force` and ping again.
 
-A `routes.json` from before the xhigh effort level still works, but most of its routes run critical work at their `high` value (routes that stop below max use their top value), and `setup_router.py check` lists the fix as a to-do. Say "refresh the router" to have your agent add the values, or copy each route's `effort_values` from `routes.example.json`. Where a route's max value was `xhigh`, also set its `max_level` to `xhigh`.
+A `routes.json` from before the xhigh effort level still works, but most of its routes run critical work at their `high` value (routes that stop below max use their top value), and `setup_router.py check` notes how many. Say "refresh the router" to have your agent add the values, or copy each route's `effort_values` from `routes.example.json`. Where a route's max value was `xhigh`, also set its `max_level` to `xhigh`.
 
 ## Development
 

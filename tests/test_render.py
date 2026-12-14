@@ -2,8 +2,8 @@ import json
 import unittest
 from pathlib import Path
 
-from mrouter.aa import parse_models
-from mrouter.policy import match_aa, match_efforts
+from mrouter.aa import AAModel, parse_models
+from mrouter.policy import eligible, match_aa, match_efforts
 from mrouter.render import diff_picks, picks_table, render_changelog_entry, render_scorecard
 from mrouter.routes import load_routes
 
@@ -59,6 +59,22 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(self.table["coding"]["hard"]["claude-code"], "Claude Opus 5.5 via claudeAgent (high)")
         self.assertEqual(table["coding"]["hard"]["claude-code"], "Claude Sonnet 5.5 via claudeAgent (high)")
         self.assertEqual(table["coding"]["routine"]["claude-code"], "Claude Opus 5.5 via claudeAgent (high)")
+
+    def test_rankings_scale_elo_like_picks(self):
+        from mrouter.scoring import ELO_KEY, TASK_TYPES
+        from tests.test_policy import catalog
+        routes = catalog()
+        aa_rows = [AAModel(id=f"{n}-{e}", slug=n, name=f"{n} ({e})", base_name=n.lower(), creator="c",
+                           intelligence=50.0, capabilities={}, benchmarks={ELO_KEY: elo}, cost_per_task=1.0,
+                           cost_estimated=False, price_in=None, price_out=None)
+                   for n, e, elo in (("Claude Opus", "High", 1200.0), ("Claude Opus", "Low", 1000.0),
+                                     ("GPT Sol", "High", 1300.0))]
+        aa_by_key, efforts = match_aa(routes, aa_rows), match_efforts(routes, aa_rows)
+        opus = next(c for c in eligible(TASK_TYPES["analysis"], "hard", routes, aa_by_key, "t3",
+                                        efforts_by_key=efforts) if c.model.key == "opus")
+        text = render_scorecard("2026-12-01T00:00:00Z", "pro", routes, aa_by_key,
+                                picks_table(routes, aa_by_key, 1796083200.0, efforts), [], efforts_by_key=efforts)
+        self.assertIn(f"| Claude Opus | {opus.score:.1f} (benchmarks)", text)
 
     def test_diff_picks(self):
         new = json.loads(json.dumps(self.table))

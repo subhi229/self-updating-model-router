@@ -492,6 +492,14 @@ class EffortTests(unittest.TestCase):
         picks, _, _ = choose(legal, "hard", cands, {}, NOW, "t3")
         self.assertEqual((picks[0].level, picks[0].score), ("high", 40.0))
 
+    def test_provider_values_that_are_not_effort_names_score_by_level(self):
+        # A provider that takes a thinking budget: AA's rows are still named by effort.
+        for r in self.routes.models[3].routes:
+            r.effort_values.update(low="1024", medium="4096", high="16384", xhigh="16384", max="16384")
+        picks, _, _ = self.choose("hard", {"Gemini Neon": NEON}, {})
+        self.assertEqual((picks[0].options, picks[0].score), ({"thought_level": "16384"}, 59.0))
+        self.assertIn("(overall, at high)", picks[0].reason)
+
     def test_next_level_is_the_next_effort_that_changes_what_is_sent(self):
         r = self.routes
         self.assertEqual(named_pick(r, "neon", "routine", "t3", {}, NOW).next_level, "high")

@@ -138,13 +138,20 @@ def best_route(model: ModelEntry, level: str, env: str, usage: Dict[str, Subscri
     return min(routes, key=lambda r: _usage_of(usage, pool_of(r), now)[0])
 
 
+def elo_scale(aa_by_key: Dict[str, AAModel],
+              efforts_by_key: Optional[Dict[str, Dict[str, AAModel]]] = None) -> Optional[Tuple[float, float]]:
+    """The Elo range scores are scaled by: every matched row, per-effort rows included. Picks and the scorecard
+    share it."""
+    return elo_range(list(aa_by_key.values()) + [a for rows in (efforts_by_key or {}).values() for a in rows.values()])
+
+
 def eligible(task: TaskType, difficulty: str, routes: Routes, aa_by_key: Dict[str, AAModel], env: str, *,
              vision: bool = False, min_context: int = 0, exclude_subscriptions: Sequence[str] = (),
              efforts_by_key: Optional[Dict[str, Dict[str, AAModel]]] = None) -> List[Candidate]:
     """Candidates in catalog order. `efforts_by_key` (`match_efforts`) scores models at each effort."""
     need_vision = task.needs_vision or vision
     efforts_by_key = efforts_by_key or {}
-    elo = elo_range(list(aa_by_key.values()) + [a for rows in efforts_by_key.values() for a in rows.values()])
+    elo = elo_scale(aa_by_key, efforts_by_key)
     out: List[Candidate] = []
     for m in routes.models:
         aa = aa_by_key.get(m.key)
@@ -167,15 +174,23 @@ def eligible(task: TaskType, difficulty: str, routes: Routes, aa_by_key: Dict[st
     return out
 
 
+def _aa_effort(route: Route, level: str) -> str:
+    """The AA effort `route` runs at for `level`: the value it sends, or `level` when that value is no effort name
+    (a thinking budget, say)."""
+    value = effort_value(route, level)
+    return value if value in EFFORTS else level
+
+
 def _score_at(c: Candidate, route: Route, level: str) -> Optional[Scored]:
     """`c`'s numbers when `route` runs it at `level`: AA's row for that effort. When AA skipped that effort, the
-    next lower row's score and the next higher row's cost stand in; None when there is no lower row. Without
+    next lower row's score and the next higher row's cost stand in; None when there is no lower row (the model
+    is left out at that effort). Without
     per-effort scores or an effort setting: its best row."""
     if not (c.efforts and route.effort_option):
         return Scored(c.score, c.score_source, c.cost, c.aa.intelligence if c.aa else None)
-    value = effort_value(route, level)
-    if value in c.efforts or value not in EFFORTS:
-        return c.efforts.get(value)
+    value = _aa_effort(route, level)
+    if value in c.efforts:
+        return c.efforts[value]
     i = EFFORTS.index(value)
     lower = [c.efforts[e] for e in EFFORTS[:i] if e in c.efforts]
     higher = [c.efforts[e] for e in EFFORTS[i + 1:] if e in c.efforts]
@@ -276,7 +291,7 @@ def _next_level(route: Route, level: str) -> Optional[str]:
 def _to_pick(r: _Routed, why: str) -> Pick:
     c, s = r.cand, r.scored
     unknown = " (unknown)" if r.status != "ok" else ""
-    sent = effort_value(r.route, r.level) if r.route.effort_option else ""
+    sent = _aa_effort(r.route, r.level) if r.route.effort_option else ""
     at = (f", at {s.effort}" if s.effort == sent else f", {s.effort}'s score: no AA row at {sent}") if s.effort else ""
     reason = f"score {s.score:.0f} ({s.source}{at}); {why}; {r.sub} pace {r.pace:.2f}{unknown}"
     return Pick(c.model.key, c.model.name, r.route.provider, r.route.model, options_for(r.route, r.level),

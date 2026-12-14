@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from mrouter.aa import find_api_key  # noqa: E402
-from mrouter.routes import load_routes, options_for, save_routes  # noqa: E402
+from mrouter.routes import effort_value, load_routes, options_for, save_routes  # noqa: E402
 
 PROVIDERS = ("claudeAgent", "codex", "cursor", "opencode", "antigravity")
 STATUSES = ("ok", "failed", "blocked", "unchecked")
@@ -84,7 +84,7 @@ def cmd_mark(root: Path, provider: str, model: str, status: str, note: str, day:
 
 
 def cmd_check(root: Path, as_json: bool) -> int:
-    report, todo = {}, []
+    report, todo, notes = {}, [], []
     key, where = find_api_key()
     report["aa_key"] = where or "missing"
     if not key:
@@ -94,13 +94,15 @@ def cmd_check(root: Path, as_json: bool) -> int:
         for m in load_routes(root / "routes.json").models:
             for r in m.routes:
                 counts[r.status] = counts.get(r.status, 0) + 1
-                no_xhigh += bool(r.effort_option) and "xhigh" not in r.effort_values
+                # Catalogs from before the xhigh level: these send high's value at xhigh (effort_value).
+                no_xhigh += (r.status == "ok" and bool(r.effort_option) and "xhigh" not in r.effort_values
+                             and effort_value(r, "xhigh") == r.effort_values["high"])
         report["routes"] = counts
         if not counts.get("ok"):
             todo.append("ping your routes and mark the ones that answer: setup_router.py list / mark")
         if no_xhigh:
-            todo.append("%d routes have no xhigh effort value: refresh the router to add them (README, Updating)"
-                        % no_xhigh)
+            notes.append("%d routes have no xhigh effort value, so they send their high value at xhigh: refresh "
+                         "the router to add them (README, Updating)" % no_xhigh)
     else:
         report["routes"] = "missing"
         todo.append("create routes.json: setup_router.py init [--providers ...]")
@@ -118,6 +120,7 @@ def cmd_check(root: Path, as_json: bool) -> int:
         report["scores_fetched"] = "never"
         todo.append("fetch scores: refresh.py")
     report["todo"] = todo
+    report["notes"] = notes
     report["ready"] = not todo
     if as_json:
         print(json.dumps(report, indent=1))
@@ -128,6 +131,8 @@ def cmd_check(root: Path, as_json: bool) -> int:
                                    else ", ".join("%d %s" % (n, s) for s, n in sorted(routes.items()))))
         print("scores fetched: %s" % report["scores_fetched"])
         print("ready" if not todo else "to do:\n" + "\n".join("- " + t for t in todo))
+        for n in notes:
+            print("note: " + n)
     return 0 if not todo else 1
 
 

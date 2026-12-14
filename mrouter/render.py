@@ -4,9 +4,9 @@ from __future__ import annotations
 from typing import Dict, List, Optional, Tuple
 
 from .aa import AAModel
-from .policy import DIFFICULTIES, choose, eligible
+from .policy import DIFFICULTIES, choose, eligible, elo_scale
 from .routes import Routes
-from .scoring import TASK_TYPES, elo_range, task_score
+from .scoring import TASK_TYPES, task_score
 
 ENVS = ("t3", "claude-code")
 NONE_CELL = "—"
@@ -39,10 +39,11 @@ def picks_table(routes: Routes, aa_by_key: Dict[str, AAModel], now: float,
     return out
 
 
-def _rankings(routes: Routes, aa_by_key: Dict[str, AAModel]):
-    """Groups of (labels, rows) where rows are (model, aa, score, source), best first."""
+def _rankings(routes: Routes, aa_by_key: Dict[str, AAModel],
+              efforts_by_key: Optional[Dict[str, Dict[str, AAModel]]] = None):
+    """Groups of (labels, rows) where rows are (model, aa, score, source), best first. Elo is scaled as in picks."""
     groups: Dict[tuple, Tuple[List[str], list]] = {}
-    elo = elo_range(aa_by_key.values())
+    elo = elo_scale(aa_by_key, efforts_by_key)
     for tkey, task in TASK_TYPES.items():
         rows = []
         for m in routes.models:
@@ -63,7 +64,8 @@ def _esc(s: str) -> str:
 
 
 def render_scorecard(fetched: str, tier: str, routes: Routes, aa_by_key: Dict[str, AAModel], table: Dict,
-                     unmatched: List[str], synthetic: bool = False) -> str:
+                     unmatched: List[str], synthetic: bool = False,
+                     efforts_by_key: Optional[Dict[str, Dict[str, AAModel]]] = None) -> str:
     L: List[str] = ["# Model Router Scorecard", "",
                     f"Scores: Artificial Analysis (artificialanalysis.ai), {tier} tier, fetched {fetched[:10]}.", ""]
     if synthetic:
@@ -80,7 +82,7 @@ def render_scorecard(fetched: str, tier: str, routes: Routes, aa_by_key: Dict[st
             row = table[tkey][diff]
             L.append(f"| {task.label} | {diff} | {_esc(row['t3'])} | {_esc(row['claude-code'])} |")
     L += ["", "## Rankings", ""]
-    for labels, rows in _rankings(routes, aa_by_key):
+    for labels, rows in _rankings(routes, aa_by_key, efforts_by_key):
         L += [f"### {', '.join(labels)}", "",
               "| Model | Score (source) | AA cost/task | Vision | Routes (ok providers) |", "|---|---|---|---|---|"]
         for m, aa, score, source in rows[:RANK_ROWS]:

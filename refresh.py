@@ -132,10 +132,12 @@ def main():
     (data / f"aa-{day}.json").write_text(json.dumps(raw, indent=1))
     shutil.copyfile(data / f"aa-{day}.json", data / "aa-latest.json")
     unmatched = [m.name for m in routes.models if m.key not in aa_by_key]
-    table = picks_table(routes, aa_by_key, time.time(), match_efforts(routes, models))
+    efforts = match_efforts(routes, models)
+    table = picks_table(routes, aa_by_key, time.time(), efforts)
 
     (root / "scorecard.md").write_text(
-        render_scorecard(fetched, tier, routes, aa_by_key, table, unmatched, synthetic=synthetic))
+        render_scorecard(fetched, tier, routes, aa_by_key, table, unmatched, synthetic=synthetic,
+                         efforts_by_key=efforts))
     # Diff against the picks from before the day's first run, so a same-day rerun (after the ping) still
     # shows the AA-driven changes.
     latest = data / "picks-latest.json"

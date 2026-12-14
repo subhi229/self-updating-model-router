@@ -107,7 +107,8 @@ Run on "set up the model router" or after exit 6. Repeat `python3 ~/.agents/skil
 ## Refresh the router
 
 1. `python3 ~/.agents/skills/model-router/refresh.py`. Exit 2 (no AA key), 3 (AA error, or AA data with no scorable models; nothing is written) or 6 (not set up): report it, continue.
-2. T3 Code: diff `orchestrator_capabilities` (each provider) against `routes.json`: new and removed models, changed effort values. Add any missing `xhigh` value to `routes.json` yourself (`setup_router.py check` counts them): copy the route's `effort_values` and `max_level` from `routes.example.json` when it has the route; otherwise use the model's xhigh option if it offers one, else its high value. List new models as "unmapped" with a suggested entry (copy its shape from `routes.example.json`); don't add them.
+2. T3 Code: diff `orchestrator_capabilities` (each provider) against `routes.json`: new and removed models, changed effort values. List new models as "unmapped" with a suggested entry (copy its shape from `routes.example.json`); don't add them.
+   On any host, when `setup_router.py check` notes routes with no `xhigh` value, add the values to `routes.json` yourself: copy the route's `effort_values` and `max_level` from `routes.example.json` when it has the route; otherwise use the model's xhigh option if it offers one, else its high value.
 3. Ping every route in `routes.json` (any status, except never-route items) as in Setup step 3. Record results with `python3 ~/.agents/skills/model-router/setup_router.py mark`; a `blocked` route stays `blocked` if it fails the same way.
 4. Rerun step 1 with `--input ~/.agents/skills/model-router/data/aa-latest.json` (no AA request) so the scorecard shows the new statuses.
 5. Run `python3 ~/.agents/skills/model-router/usage.py --refresh`, then summarise: pick changes (`changelog.md`), new or failing models, the usage table, actions for the user.
