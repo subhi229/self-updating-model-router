@@ -34,6 +34,7 @@ _EXCLUDED_EVAL_KEYS = (
 )
 _TRAILING = {"low", "medium", "high", "xhigh", "max", "minimal", "none",
              "reasoning", "non", "default", "fallback"}
+EFFORTS = ("low", "medium", "high", "xhigh", "max")  # reasoning efforts AA names its rows by, lowest first
 
 
 class AAError(Exception):
@@ -65,6 +66,19 @@ def normalize_name(name: str) -> str:
     while toks and toks[-1] in _TRAILING:
         toks.pop()
     return " ".join(toks)
+
+
+def effort_of(name: str) -> Optional[str]:
+    """The reasoning effort an AA row was run at, from its name: "Claude Opus 5.5 (Xhigh, Default Fallback)" gives
+    "xhigh", "GLM-5.3-Flash Max" gives "max". None when the name gives no effort or the row ran without reasoning."""
+    s = name.lower()
+    words = re.findall(r"[a-z]+", " ".join(re.findall(r"\(([^)]*)\)", s)))
+    toks = re.sub(r"[-_,]", " ", re.sub(r"\([^)]*\)", " ", s)).split()
+    while toks and toks[-1] in _TRAILING:
+        words.append(toks.pop())
+    if "non" in words:
+        return None
+    return next((w for w in words if w in EFFORTS), None)
 
 
 def key_file(env: Mapping[str, str] = os.environ) -> Path:

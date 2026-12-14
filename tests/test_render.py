@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from mrouter.aa import parse_models
-from mrouter.policy import match_aa
+from mrouter.policy import match_aa, match_efforts
 from mrouter.render import diff_picks, picks_table, render_changelog_entry, render_scorecard
 from mrouter.routes import load_routes
 
@@ -25,6 +25,8 @@ class RenderTest(unittest.TestCase):
     def test_render_has_attribution_and_sections(self):
         self.assertIn(ATTRIBUTION, self.text)
         self.assertIn("Synthetic test data — run refresh.py with a real API key.", self.text)
+        self.assertIn("Rankings show each model's best score at any effort; picks use its score at the effort "
+                      "it runs at.", self.text)
         for h in ("## Picks", "## Rankings", "## Unmatched"):
             self.assertIn(h, self.text)
         unmatched = self.text.split("## Unmatched")[1]
@@ -44,6 +46,18 @@ class RenderTest(unittest.TestCase):
         self.assertTrue(rows)
         for row in rows:
             self.assertEqual(row.split("|")[2].strip(), "critical")
+
+    def test_picks_use_per_effort_scores(self):
+        raw = json.loads((MR / "tests/fixtures/aa-free-sample.json").read_text())
+        for effort, score, cost in (("Low", 33.4, 1.2), ("Medium", 45.4, 2.2), ("High", 50.4, 3.2), ("Xhigh", 56.4, 5.2)):
+            raw["data"].append({"name": "Claude Opus 5.5 (%s, Default Fallback)" % effort,
+                                "evaluations": {"artificial_analysis_intelligence_index": score},
+                                "artificial_analysis_intelligence_index_cost": {"cost_per_task": {"total_cost": cost}}})
+        models = parse_models(raw)
+        table = picks_table(self.routes, match_aa(self.routes, models), 1796083200.0,
+                            match_efforts(self.routes, models))
+        self.assertEqual(self.table["coding"]["hard"]["claude-code"], "Claude Opus 5.5 via claudeAgent (high)")
+        self.assertEqual(table["coding"]["hard"]["claude-code"], "Claude Opus 5.5 via claudeAgent (xhigh)")
 
     def test_diff_picks(self):
         new = json.loads(json.dumps(self.table))

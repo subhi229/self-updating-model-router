@@ -120,12 +120,47 @@ class PickCliTest(unittest.TestCase):
         for p in out["picks"]:
             route = next(x for x in models[p["model_key"]]["routes"]
                          if x["provider"] == p["provider"] and x["model"] == p["t3_model"])
-            self.assertEqual(p["options"][route["effort_option"]], route["effort_values"]["max"], p)
+            self.assertEqual(p["options"][route["effort_option"]], route["effort_values"]["xhigh"], p)
         r = self.run_pick("--council", "--type", "visual", "--difficulty", "critical")
         lines = [l for l in r.stdout.splitlines() if " → " in l]
         self.assertEqual(len(lines), 3)
         for l in lines:
             self.assertTrue(l.startswith("visual/critical → "), l)
+
+    def add_opus_efforts(self):
+        """Give Opus 5.5 AA rows at four more efforts; the fixture only has its max row (59.4)."""
+        path = self.root / "data/aa-latest.json"
+        raw = json.loads(path.read_text())
+        for effort, score, cost in (("Low", 33.4, 1.2), ("Medium", 45.4, 2.2), ("High", 50.4, 3.2), ("Xhigh", 56.4, 5.2)):
+            raw["data"].append({"id": "opus-" + effort, "name": "Claude Opus 5.5 (%s, Default Fallback)" % effort,
+                                "slug": "claude-opus-5-5", "model_creator": {"name": "Anthropic"},
+                                "evaluations": {"artificial_analysis_intelligence_index": score},
+                                "artificial_analysis_intelligence_index_cost": {"cost_per_task": {"total_cost": cost}},
+                                "pricing": {}})
+        path.write_text(json.dumps(raw))
+
+    def test_scores_each_model_at_its_effort(self):
+        # Without per-effort rows Opus would run hard at high on its max score (59.4). Scored per effort it
+        # needs xhigh (56.4) to stay within 3 of Sonnet's 55.4, and xhigh is cheaper than Sonnet.
+        self.add_opus_efforts()
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--env", "claude-code", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        p = json.loads(r.stdout)["picks"][0]
+        self.assertEqual((p["model_key"], p["options"], p["level"], p["score"]),
+                         ("opus-5.5", {"effort": "xhigh", "fastMode": False}, "xhigh", 56.4))
+        self.assertIn("(overall, at xhigh)", p["reason"])
+
+    def test_effort_flag_names_an_effort(self):
+        r = self.run_pick("--model", "opus-5.5", "--type", "coding", "--difficulty", "routine",
+                          "--effort", "max", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        p = json.loads(r.stdout)["picks"][0]
+        self.assertEqual((p["options"]["effort"], p["level"]), ("max", "max"))
+        r = self.run_pick("--model", "opus-5.5", "--type", "coding", "--difficulty", "critical", "--json")
+        self.assertEqual(json.loads(r.stdout)["picks"][0]["options"]["effort"], "xhigh")
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--effort", "max")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("--effort needs --model", r.stderr)
 
     def test_council_below_critical_is_labelled_hard(self):
         r = self.run_pick("--council", "--type", "analysis", "--difficulty", "routine", "--json")

@@ -1,20 +1,35 @@
 """Routing policy B: quality band first, then usage pace; route, effort, councils, named picks."""
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .aa import AAModel
+from .aa import AAModel, effort_of
 from .pace import NEUTRAL_PACE, SubscriptionUsage, near_limit, subscription_pace
-from .routes import LEVELS, ModelEntry, Route, Routes, options_for, pool_of, subscription_of
+from .routes import LEVELS, ModelEntry, Route, Routes, effort_value, options_for, pool_of, subscription_of
 from .scoring import TaskType, elo_range, task_score
 
 DIFFICULTIES = ("quick", "routine", "hard", "critical")
-EFFORT_FOR = {"quick": "low", "routine": "medium", "hard": "high", "critical": "max"}
+# Each difficulty's own effort: routine and hard bands are measured at it, and named picks and councils run at it.
+EFFORT_FOR = {"quick": "low", "routine": "medium", "hard": "high", "critical": "xhigh"}
+# Ranked picks may go one step higher to reach the bar. Max is never picked by itself: it typically costs far
+# more than xhigh for a few points at most. A named pick can ask for it.
+EFFORT_CAP = {"quick": "medium", "routine": "high", "hard": "xhigh", "critical": "xhigh"}
 BAND = {"routine": 5.0, "hard": 3.0}
 QUICK_FLOOR = 25.0
 PACE_TIE = 0.1
 COUNCIL_SIZE = 3
+
+
+@dataclass(frozen=True)
+class Scored:
+    """A model's numbers at one effort. `effort` is the AA effort they were measured at, or None for the model's
+    best row, which stands in at every effort when AA scored the model at fewer than two."""
+    score: float
+    source: str
+    cost: Optional[float]
+    intelligence: Optional[float]
+    effort: Optional[str] = None
 
 
 @dataclass
@@ -24,6 +39,7 @@ class Candidate:
     score: Optional[float]
     score_source: str
     cost: Optional[float]
+    efforts: Dict[str, Scored] = field(default_factory=dict)  # by AA effort; empty without per-effort scores
 
 
 @dataclass
@@ -38,6 +54,7 @@ class Pick:
     usage_status: str
     score: Optional[float]
     reason: str
+    level: str  # the effort level the options set, from LEVELS
     # `subscription` holds the usage pool: the subscription, or an Antigravity pool (`pool_of`).
 
 
@@ -51,6 +68,8 @@ class _Routed:
     pace: float
     status: str
     near: bool
+    level: str
+    scored: Scored
 
 
 def _usage_of(usage: Dict[str, SubscriptionUsage], sub: str, now: float) -> Tuple[float, str, bool]:
@@ -67,6 +86,23 @@ def match_aa(routes: Routes, aa_models: List[AAModel]) -> Dict[str, AAModel]:
         rows = [a for a in aa_models if a.base_name in m.aa_names]
         if rows:
             out[m.key] = max(rows, key=lambda a: (a.intelligence is not None, a.intelligence or 0.0))
+    return out
+
+
+def match_efforts(routes: Routes, aa_models: List[AAModel]) -> Dict[str, Dict[str, AAModel]]:
+    """AA rows by the effort they were run at, for models AA scored at two or more efforts. Among rows for the
+    same effort the best-scoring one counts. Other models are scored by their best row (`match_aa`)."""
+    out: Dict[str, Dict[str, AAModel]] = {}
+    for m in routes.models:
+        by: Dict[str, AAModel] = {}
+        for a in aa_models:
+            if a.base_name not in m.aa_names or a.intelligence is None:
+                continue
+            effort = effort_of(a.name)
+            if effort and (effort not in by or a.intelligence > by[effort].intelligence):
+                by[effort] = a
+        if len(by) >= 2:
+            out[m.key] = by
     return out
 
 
@@ -97,10 +133,12 @@ def best_route(model: ModelEntry, level: str, env: str, usage: Dict[str, Subscri
 
 
 def eligible(task: TaskType, difficulty: str, routes: Routes, aa_by_key: Dict[str, AAModel], env: str, *,
-             vision: bool = False, min_context: int = 0,
-             exclude_subscriptions: Sequence[str] = ()) -> List[Candidate]:
+             vision: bool = False, min_context: int = 0, exclude_subscriptions: Sequence[str] = (),
+             efforts_by_key: Optional[Dict[str, Dict[str, AAModel]]] = None) -> List[Candidate]:
+    """Candidates in catalog order. `efforts_by_key` (`match_efforts`) scores models at each effort."""
     need_vision = task.needs_vision or vision
-    elo = elo_range(aa_by_key.values())
+    efforts_by_key = efforts_by_key or {}
+    elo = elo_range(list(aa_by_key.values()) + [a for rows in efforts_by_key.values() for a in rows.values()])
     out: List[Candidate] = []
     for m in routes.models:
         aa = aa_by_key.get(m.key)
@@ -114,49 +152,112 @@ def eligible(task: TaskType, difficulty: str, routes: Routes, aa_by_key: Dict[st
                 or m.context_tokens < min_context
                 or not ok_routes(m, env, exclude_subscriptions)):
             continue
-        out.append(Candidate(m, aa, score, source, aa.cost_per_task))
+        efforts = {}
+        for effort, row in efforts_by_key.get(m.key, {}).items():
+            s, src = task_score(row, task, elo)
+            if s is not None:
+                efforts[effort] = Scored(s, src, row.cost_per_task, row.intelligence, effort)
+        out.append(Candidate(m, aa, score, source, aa.cost_per_task, efforts if len(efforts) >= 2 else {}))
     return out
 
 
-def _route_all(candidates: List[Candidate], level: str, env: str, usage: Dict[str, SubscriptionUsage],
-               now: float, exclude_subscriptions: Sequence[str]) -> List[_Routed]:
-    out: List[_Routed] = []
-    for i, c in enumerate(candidates):
-        r = best_route(c.model, level, env, usage, now, exclude_subscriptions)
-        if r is None:
-            continue
-        sub = pool_of(r)
-        pace, status, near = _usage_of(usage, sub, now)
-        out.append(_Routed(c, i, r, sub, pace, status, near))
-    return out
+def _score_at(c: Candidate, route: Route, level: str) -> Optional[Scored]:
+    """`c`'s numbers when `route` runs it at `level`: AA's row for that effort, or None when AA has none. Without
+    per-effort scores or an effort setting: its best row."""
+    if not (c.efforts and route.effort_option):
+        return Scored(c.score, c.score_source, c.cost, c.aa.intelligence if c.aa else None)
+    return c.efforts.get(effort_value(route, level))
 
 
-def _to_pick(r: _Routed, level: str, why: str) -> Pick:
-    c = r.cand
-    unknown = " (unknown)" if r.status != "ok" else ""
-    reason = f"score {c.score:.0f} ({c.score_source}); {why}; {r.sub} pace {r.pace:.2f}{unknown}"
-    return Pick(c.model.key, c.model.name, r.route.provider, r.route.model, options_for(r.route, level),
-                r.sub, r.pace, r.status, c.score, reason)
+def _levels(c: Candidate, route: Route, difficulty: str) -> List[str]:
+    """Levels a ranked pick may run `c` at on `route`: with per-effort scores, every level up to the difficulty's
+    cap; without, the difficulty's own level."""
+    if not (c.efforts and route.effort_option):
+        return [EFFORT_FOR[difficulty]]
+    return list(LEVELS[:LEVELS.index(EFFORT_CAP[difficulty]) + 1])
 
 
-def _in_pool(difficulty: str, r: _Routed, top: float) -> bool:
+def _cost(s: Scored) -> float:
+    return s.cost if s.cost is not None else float("inf")
+
+
+def _band_top(difficulty: str, candidates: List[Candidate], env: str,
+              exclude_subscriptions: Sequence[str]) -> Optional[float]:
+    """The best score at the difficulty's own effort (any allowed effort if AA scored none there)."""
+    for levels in ([EFFORT_FOR[difficulty]], LEVELS[:LEVELS.index(EFFORT_CAP[difficulty]) + 1]):
+        scores = [s.score for c in candidates for r in ok_routes(c.model, env, exclude_subscriptions)
+                  for lvl in levels for s in [_score_at(c, r, lvl)] if s is not None]
+        if scores:
+            return max(scores)
+    return None
+
+
+def _passes(difficulty: str, s: Scored, top: Optional[float]) -> bool:
     if difficulty == "quick":
-        intel = r.cand.aa.intelligence if r.cand.aa else None
-        return intel is not None and intel >= QUICK_FLOOR
+        return s.intelligence is not None and s.intelligence >= QUICK_FLOOR
     if difficulty in BAND:
-        return r.cand.score >= top - BAND[difficulty]
+        return s.score >= top - BAND[difficulty]
     return True
 
 
+def _route_ranked(candidates: List[Candidate], difficulty: str, top: Optional[float], env: str,
+                  usage: Dict[str, SubscriptionUsage], now: float,
+                  exclude_subscriptions: Sequence[str]) -> List[_Routed]:
+    """Each candidate on its best route, at the cheapest effort that passes the difficulty's bar (ties: the lower
+    effort; critical: the effort with the best score). Candidates that pass on no route are left out."""
+    critical = difficulty == "critical"
+    out: List[_Routed] = []
+    for i, c in enumerate(candidates):
+        best = None
+        for j, route in enumerate(ok_routes(c.model, env, exclude_subscriptions)):
+            tried = [(k, lvl, _score_at(c, route, lvl)) for k, lvl in enumerate(_levels(c, route, difficulty))]
+            passing = [t for t in tried if t[2] is not None and _passes(difficulty, t[2], top)]
+            if not passing:
+                continue
+            _, lvl, s = min(passing, key=lambda t: (-t[2].score if critical else 0.0, _cost(t[2]), t[0]))
+            sub = pool_of(route)
+            pace, status, near = _usage_of(usage, sub, now)
+            # As in best_route: routes that reach the level, then clear of their limit, then the lowest pace.
+            key = (-s.score if critical else 0.0, LEVELS.index(lvl) > LEVELS.index(route.max_level), near, pace, j)
+            if best is None or key < best[0]:
+                best = (key, _Routed(c, i, route, sub, pace, status, near, lvl, s))
+        if best is not None:
+            out.append(best[1])
+    return out
+
+
+def _route_at(candidates: List[Candidate], level: str, env: str, usage: Dict[str, SubscriptionUsage], now: float,
+              exclude_subscriptions: Sequence[str]) -> List[_Routed]:
+    """Each candidate on its best route at a fixed `level`, scored there; left out when AA has no score for it."""
+    out: List[_Routed] = []
+    for i, c in enumerate(candidates):
+        r = best_route(c.model, level, env, usage, now, exclude_subscriptions)
+        s = _score_at(c, r, level) if r is not None else None
+        if s is None:
+            continue
+        sub = pool_of(r)
+        pace, status, near = _usage_of(usage, sub, now)
+        out.append(_Routed(c, i, r, sub, pace, status, near, level, s))
+    return out
+
+
+def _to_pick(r: _Routed, why: str) -> Pick:
+    c, s = r.cand, r.scored
+    unknown = " (unknown)" if r.status != "ok" else ""
+    at = f", at {s.effort}" if s.effort else ""
+    reason = f"score {s.score:.0f} ({s.source}{at}); {why}; {r.sub} pace {r.pace:.2f}{unknown}"
+    return Pick(c.model.key, c.model.name, r.route.provider, r.route.model, options_for(r.route, r.level),
+                r.sub, r.pace, r.status, s.score, reason, r.level)
+
+
 def _order_key(difficulty: str, r: _Routed) -> tuple:
-    c = r.cand
+    s = r.scored
     if difficulty == "critical":
-        return (-c.score, r.pace, r.idx)
-    cost = c.cost if c.cost is not None else float("inf")
-    return (round(r.pace / PACE_TIE), cost, -c.score, r.idx)
+        return (-s.score, r.pace, r.idx)
+    return (round(r.pace / PACE_TIE), _cost(s), -s.score, r.idx)
 
 
-def _band_text(difficulty: str, score: float, top: float) -> str:
+def _band_text(difficulty: str, score: float, top: Optional[float]) -> str:
     if difficulty == "quick":
         return "cheapest above floor"
     if score >= top:
@@ -169,19 +270,22 @@ def _band_text(difficulty: str, score: float, top: float) -> str:
 def choose(task: TaskType, difficulty: str, candidates: List[Candidate], usage: Dict[str, SubscriptionUsage],
            now: float, env: str, count: int = 1,
            exclude_subscriptions: Sequence[str] = ()) -> Tuple[List[Pick], List[Pick], List[str]]:
-    """Policy B. Returns (picks, alternates, warnings). Candidates are in catalog order, as `eligible` returns them."""
-    level = EFFORT_FOR[difficulty]
-    routed = _route_all(candidates, level, env, usage, now, exclude_subscriptions)
+    """Policy B. Returns (picks, alternates, warnings). Candidates are in catalog order, as `eligible` returns them.
+    Each candidate is scored at the effort it would run at (`_route_ranked`)."""
+    top = _band_top(difficulty, candidates, env, exclude_subscriptions) if difficulty in BAND else None
+    if difficulty in BAND and top is None:
+        return [], [], []
+    routed = _route_ranked(candidates, difficulty, top, env, usage, now, exclude_subscriptions)
     if not routed:
         return [], [], []
-    top = max(c.score for c in candidates)
+    if difficulty == "critical":
+        top = max(r.scored.score for r in routed)
     warnings: List[str] = []
-    pool = [r for r in routed if not r.near and _in_pool(difficulty, r, top)]
+    pool = [r for r in routed if not r.near]
     if not pool:
         # Nothing qualifying is clear of its limit: use the near-limit ones rather than nothing.
-        pool = [r for r in routed if _in_pool(difficulty, r, top)]
-        if pool:
-            warnings.append("all candidates near limit")
+        pool = routed
+        warnings.append("all candidates near limit")
     ordered = sorted(pool, key=lambda r: _order_key(difficulty, r))
 
     chosen: List[_Routed] = []
@@ -197,8 +301,8 @@ def choose(task: TaskType, difficulty: str, candidates: List[Candidate], usage: 
 
     picked = {r.idx for r in chosen}
     rest = sorted((r for r in ordered if r.idx not in picked), key=lambda r: r.sub in used)
-    picks = [_to_pick(r, level, _band_text(difficulty, r.cand.score, top)) for r in chosen]
-    alternates = [_to_pick(r, level, _band_text(difficulty, r.cand.score, top)) for r in rest[:2]]
+    picks = [_to_pick(r, _band_text(difficulty, r.scored.score, top)) for r in chosen]
+    alternates = [_to_pick(r, _band_text(difficulty, r.scored.score, top)) for r in rest[:2]]
     return picks, alternates, warnings
 
 
@@ -210,14 +314,15 @@ def council_difficulty(difficulty: str) -> str:
 def council(task: TaskType, candidates: List[Candidate], usage: Dict[str, SubscriptionUsage], now: float, env: str,
             vendors: Sequence[str] = ("anthropic", "openai", "google"), *,
             exclude_subscriptions: Sequence[str] = (), difficulty: str = "hard") -> Tuple[List[Pick], List[str]]:
-    """Top scorer per vendor. Below critical: high effort, premium dropped; pass `eligible(task, "hard", ...)`.
-    At critical: max effort, premium allowed; pass `eligible(task, "critical", ...)`. Use the same exclusions."""
+    """Top scorer per vendor, scored at the council's effort. Below critical: high effort, premium dropped; pass
+    `eligible(task, "hard", ...)`. At critical: xhigh effort, premium allowed; pass `eligible(task, "critical", ...)`.
+    Use the same exclusions."""
     run_at = council_difficulty(difficulty)
     critical = run_at == "critical"
     level = EFFORT_FOR[run_at]
-    routed = _route_all([c for c in candidates if critical or not c.model.premium], level, env, usage, now,
-                        exclude_subscriptions)
-    ranked = sorted(routed, key=lambda r: (-r.cand.score, r.pace, r.idx))
+    routed = _route_at([c for c in candidates if critical or not c.model.premium], level, env, usage, now,
+                       exclude_subscriptions)
+    ranked = sorted(routed, key=lambda r: (-r.scored.score, r.pace, r.idx))
     chosen: List[_Routed] = []
     for v in vendors:
         best = next((r for r in ranked if r.cand.model.vendor == v), None)
@@ -229,7 +334,7 @@ def council(task: TaskType, candidates: List[Candidate], usage: Dict[str, Subscr
         if r.cand.model.vendor not in {x.cand.model.vendor for x in chosen}:
             chosen.append(r)
     warnings = [] if len(chosen) >= COUNCIL_SIZE else ["council has fewer than 3 vendors"]
-    return [_to_pick(r, level, f"top {r.cand.model.vendor} score") for r in chosen], warnings
+    return [_to_pick(r, f"top {r.cand.model.vendor} score") for r in chosen], warnings
 
 
 def _unavailable_reason(model: ModelEntry, env: str) -> str:
@@ -281,9 +386,10 @@ def _resolve_name(routes: Routes, query: str, aa_by_key: Optional[Dict[str, AAMo
 
 
 def named_pick(routes: Routes, key: str, difficulty: str, env: str, usage: Dict[str, SubscriptionUsage],
-               now: float, aa_by_key: Optional[Dict[str, AAModel]] = None) -> Pick:
-    """The user's named model, ignoring premium, scarce and AA data. `key` may start with a provider prefix
-    (`antigravity:claude-opus-5-5`) to use only that provider's routes. Raises LookupError when unavailable."""
+               now: float, aa_by_key: Optional[Dict[str, AAModel]] = None, effort: Optional[str] = None) -> Pick:
+    """The user's named model, ignoring premium, scarce and AA data, at the difficulty's effort or `effort`.
+    `key` may start with a provider prefix (`antigravity:claude-opus-5-5`) to use only that provider's routes.
+    Raises LookupError when unavailable."""
     provider, query = _split_provider(key)
 
     def can_run(m: ModelEntry) -> bool:
@@ -291,7 +397,7 @@ def named_pick(routes: Routes, key: str, difficulty: str, env: str, usage: Dict[
         return bool(ok_routes(replace(m, routes=rs), env))
 
     model = _resolve_name(routes, query, aa_by_key, can_run)
-    level = EFFORT_FOR[difficulty]
+    level = effort or EFFORT_FOR[difficulty]
     usable = model if provider is None else replace(model, routes=[r for r in model.routes
                                                                    if r.provider == provider])
     route = best_route(usable, level, env, usage, now)
@@ -304,4 +410,4 @@ def named_pick(routes: Routes, key: str, difficulty: str, env: str, usage: Dict[
     pace, status, _ = _usage_of(usage, sub, now)
     unknown = " (unknown)" if status != "ok" else ""
     return Pick(model.key, model.name, route.provider, route.model, options_for(route, level), sub, pace,
-                status, None, f"named by user; {sub} pace {pace:.2f}{unknown}")
+                status, None, f"named by user; {sub} pace {pace:.2f}{unknown}", level)

@@ -19,8 +19,8 @@ sys.path.insert(0, str(ROOT))
 from mrouter.aa import parse_models  # noqa: E402
 from mrouter.pace import subscription_pace  # noqa: E402
 from mrouter.policy import (DIFFICULTIES, ENVS, choose, council, council_difficulty, eligible,  # noqa: E402
-                            match_aa, named_pick, ok_routes)
-from mrouter.routes import load_routes, pool_of, routed_subscriptions  # noqa: E402
+                            match_aa, match_efforts, named_pick, ok_routes)
+from mrouter.routes import LEVELS, load_routes, pool_of, routed_subscriptions  # noqa: E402
 from mrouter.scoring import TASK_TYPES  # noqa: E402
 from mrouter.usage_sources import POOLS, POOLS_OF, SUBSCRIPTIONS, _from_dict, cached_usage  # noqa: E402
 
@@ -101,6 +101,7 @@ def main():
     ap.add_argument("--count", type=positive_int, default=1)
     ap.add_argument("--council", action="store_true")
     ap.add_argument("--model")
+    ap.add_argument("--effort", choices=LEVELS)  # with --model: run at this effort instead of the difficulty's
     ap.add_argument("--env", choices=ENVS, default="t3")
     ap.add_argument("--vision", action="store_true")
     ap.add_argument("--min-context", type=int, default=0)
@@ -111,6 +112,8 @@ def main():
     ap.add_argument("--now", type=float)  # tests: fixed clock, no usage refresh, no auto-refresh
     ap.add_argument("--no-auto-refresh", action="store_true")
     args = ap.parse_args()
+    if args.effort and not args.model:
+        ap.error("--effort needs --model: ranked picks choose their own effort")
 
     root = args.root
     now = args.now if args.now is not None else time.time()
@@ -144,15 +147,18 @@ def main():
         warnings.append("AA data is synthetic test data: run refresh.py with a real key")
 
     alternates = []
-    aa_by_key = match_aa(routes, parse_models(raw))
+    models = parse_models(raw)
+    aa_by_key = match_aa(routes, models)
     if args.model:
         try:
-            picks = [named_pick(routes, args.model, difficulty, args.env, usage, now, aa_by_key=aa_by_key)]
+            picks = [named_pick(routes, args.model, difficulty, args.env, usage, now, aa_by_key=aa_by_key,
+                                effort=args.effort)]
         except LookupError as e:
             fail(3, str(e))
     else:
         cands = eligible(task, difficulty, routes, aa_by_key, args.env, vision=args.vision,
-                         min_context=args.min_context, exclude_subscriptions=excl)
+                         min_context=args.min_context, exclude_subscriptions=excl,
+                         efforts_by_key=match_efforts(routes, models))
         if args.council:
             picks, w = council(task, cands, usage, now, args.env, exclude_subscriptions=excl,
                                difficulty=difficulty)

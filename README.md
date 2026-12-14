@@ -33,7 +33,7 @@ flowchart TD
     catalog[("routes.json<br/>models you can reach,<br/>verified by a ping")] --> pick
     usage[("Live usage<br/>for each subscription")] --> pick
     pick --> filter["Keep models that fit:<br/>vision, context size, premium rules"]
-    filter --> band["Score band for the difficulty<br/>hard: within 3 points of the best<br/>routine: within 5 · critical: the best"]
+    filter --> band["Score each model at the effort it would run at<br/>hard: within 3 points of the best<br/>routine: within 5 · critical: the best"]
     band --> balance["Prefer the least-used subscription<br/>for this point in its window,<br/>then the cheaper model"]
     balance --> result["Pick: model, provider, effort"]
     result --> run["Delegate<br/>T3 Code: delegate_task<br/>Claude Code: Agent tool"]
@@ -60,18 +60,28 @@ flowchart LR
 
 | Difficulty | Candidates | Order | Effort |
 |---|---|---|---|
-| `quick` | overall score of 25 or more | lowest pace, then cheapest | low |
-| `routine` | within 5 points of the best task score | lowest pace, then cheapest | medium |
-| `hard` | within 3 points of the best | lowest pace, then cheapest | high |
-| `critical` | every model, premium ones included | best score | max |
+| `quick` | overall score of 25 or more | lowest pace, then cheapest | low or medium |
+| `routine` | within 5 points of the best task score at medium effort | lowest pace, then cheapest | low to high |
+| `hard` | within 3 points of the best at high effort | lowest pace, then cheapest | low to xhigh |
+| `critical` | every model, premium ones included | best score | up to xhigh |
 
-*Pace* is explained under [Balancing your subscriptions](#balancing-your-subscriptions).
+*Pace* is explained under [Balancing your subscriptions](#balancing-your-subscriptions). Effort is explained [below](#effort).
 
 - **Premium models** (marked `premium` in `routes.json`, such as the most expensive frontier tier) are used only for critical work, or when you name them.
 - **Scarce models** (small quotas) are used only for hard and critical work.
 - **`--count N`** spreads N parallel subagents across different subscriptions. Antigravity's two quota pools count as two.
 - **`--council`** picks the top model from each of three vendors to review the same work.
 - **Named models skip ranking.** "Use Gemini" goes to the best-scoring Gemini you can reach. A named model that's unavailable stops the task rather than switching to another model.
+
+### Effort
+
+Artificial Analysis scores most models at several effort levels, and a model's score can fall by 20 points or more between its highest and lowest effort. How far it falls differs from model to model. So each model is scored at the effort it would actually run at, not at its best.
+
+- **Cheapest effort that qualifies.** A model runs at the effort with the lowest cost per task that keeps it in the difficulty's band. That is usually the lowest qualifying effort. Where a lower effort costs more per task, the cheaper higher one wins.
+- **At most one step up.** To qualify, a model may go one step above the difficulty's own effort (quick: medium, routine: high, hard: xhigh). Models that would need more are left out.
+- **Critical** takes the best score at up to xhigh, at the cheapest effort that reaches it.
+- **Max is never picked by itself.** It typically costs far more than xhigh for a few points at most. Ask for it by naming the model: `pick.py --model opus-5.5 --effort max`.
+- **Models scored at only one effort** are ranked by that score and run at the difficulty's own effort: low, medium, high or xhigh. So are councils and named models, unless you pass `--effort`.
 
 Each task type is scored from a different part of the Artificial Analysis data:
 
@@ -207,7 +217,7 @@ python3 setup_router.py check                                  # prints "ready" 
 **Automatically.** With the global-instructions line in place, your agent classifies each subagent's task, runs the router and announces the pick before delegating:
 
 ```text
-Routing: coding/hard → GPT-6.2 Astra via codex (gpt-6.2-astra) options {"reasoningEffort": "high"} — score 70 (overall); within 3 of top 71; codex pace 0.45
+Routing: coding/hard → GPT-6.2 Astra via codex (gpt-6.2-astra) options {"reasoningEffort": "medium"} — score 69 (overall, at medium); within 3 of top 71; codex pace 0.45
 ```
 
 **By asking.**
@@ -224,13 +234,13 @@ Routing: coding/hard → GPT-6.2 Astra via codex (gpt-6.2-astra) options {"reaso
 
 ```console
 $ python3 pick.py --type legal --difficulty hard --env t3
-legal/hard → Gemini 4 Neon via antigravity (gemini-4-neon) options {"thought_level": "high"} — score 71 (capabilities); top score; antigravity-gemini pace 0.60
+legal/hard → Gemini 4 Neon via antigravity (gemini-4-neon) options {"thought_level": "high"} — score 71 (capabilities, at high); top score; antigravity-gemini pace 0.60
 alternates: Claude Opus 5.5 via claudeAgent; GPT-6.2 Astra via codex
 
 $ python3 pick.py --type analysis --difficulty hard --council
-analysis/hard → Claude Opus 5.5 via claudeAgent (claude-opus-5-5) options {"fastMode": false, "effort": "high"} — score 68 (capabilities); top anthropic score; claude pace 0.80
-analysis/hard → GPT-6.2 Astra via codex (gpt-6.2-astra) options {"reasoningEffort": "high"} — score 70 (capabilities); top openai score; codex pace 0.45
-analysis/hard → Gemini 4 Neon via antigravity (gemini-4-neon) options {"thought_level": "high"} — score 71 (capabilities); top google score; antigravity-gemini pace 0.60
+analysis/hard → Claude Opus 5.5 via claudeAgent (claude-opus-5-5) options {"fastMode": false, "effort": "high"} — score 68 (capabilities, at high); top anthropic score; claude pace 0.80
+analysis/hard → GPT-6.2 Astra via codex (gpt-6.2-astra) options {"reasoningEffort": "high"} — score 70 (capabilities, at high); top openai score; codex pace 0.45
+analysis/hard → Gemini 4 Neon via antigravity (gemini-4-neon) options {"thought_level": "high"} — score 71 (capabilities, at high); top google score; antigravity-gemini pace 0.60
 
 $ python3 usage.py
 claude                 ok       pace 0.80  5h 10% (resets 2026-12-09)  weekly 40% (resets 2026-12-12)
@@ -295,7 +305,7 @@ Exit codes:
     "provider": "claudeAgent",
     "model": "claude-opus-5-5",
     "effort_option": "effort",
-    "effort_values": {"low": "low", "medium": "medium", "high": "high", "max": "max"},
+    "effort_values": {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max"},
     "max_level": "max",
     "fixed_options": {"fastMode": false},
     "status": "ok",
@@ -306,6 +316,7 @@ Exit codes:
 ```
 
 - **`aa_names`** ties the entry to Artificial Analysis's model name, lowercased and without the effort suffix.
+- **`effort_values`** maps the router's effort levels to the values the provider accepts. A provider without xhigh maps it to its high value. A route that tops out below max maps max to its top value and sets `max_level` to that level.
 - **`routes`** lists every way to reach the model, such as Claude through Claude Code or through Antigravity. The router chooses between them by usage.
 - **`status`** is set by pinging. Only `ok` routes are used.
 - To **add a model**, copy an entry, change its fields, then run "refresh the router". Each refresh lists newly released models from your vendors in `changelog.md`.
@@ -332,6 +343,8 @@ git -C ~/.agents/skills/model-router pull
 ```
 
 Your `routes.json` and data are left alone. To pick up models newly added to `routes.example.json`, copy their entries into your `routes.json`, or rerun `setup_router.py init --force` and ping again.
+
+A `routes.json` from before the xhigh effort level still works. Routes without an `xhigh` value run at their `high` value at xhigh (or at their top value, when they stop below max). To let a model run at real xhigh, add `"xhigh": "xhigh"` to that route's `effort_values`; `routes.example.json` has the values for every model.
 
 ## Development
 

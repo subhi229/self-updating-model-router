@@ -50,11 +50,14 @@ python3 ~/.agents/skills/model-router/pick.py --type TYPE --difficulty LEVEL --e
 
 - `--env HOST`: where the delegate will run. `t3` (default; T3 Code reaches every provider), `claude-code` (Claude Code's Agent tool: Claude models only), or `codex`, `cursor`, `opencode`, `antigravity` to keep to that host's own models.
 - `--count N`: N parallel delegates, spread across subscriptions. Antigravity has two separate quota pools, `antigravity-gemini` (Gemini models) and `antigravity-claude-gpt` (Claude and GPT models); each pool is balanced and spread as its own subscription.
-- `--council`: council review; three vendors' top models at hard (high effort, no premium models). With `--difficulty critical` the council runs at critical (max effort, premium allowed). Pick lines show the difficulty used.
+- `--council`: council review; three vendors' top models at hard (high effort, no premium models). With `--difficulty critical` the council runs at critical (xhigh effort, premium allowed). Pick lines show the difficulty used.
 - `--vision`: the delegate must see images (always for `visual`).
 - `--min-context TOKENS`: large input; about 700 tokens per page.
-- `--model NAME`: a model the user named, as a `routes.json` key (`opus-5.5`), family or name part (`Gemini`: the family's top scorer) or provider model id (`claude-opus-5-5`). `PROVIDER:MODEL` (`antigravity:claude-opus-5-5`; `claude` and `chatgpt` work as providers too) uses only that provider's route. Keep `--type` and `--difficulty` (sets effort).
+- `--model NAME`: a model the user named, as a `routes.json` key (`opus-5.5`), family or name part (`Gemini`: the family's top scorer) or provider model id (`claude-opus-5-5`). `PROVIDER:MODEL` (`antigravity:claude-opus-5-5`; `claude` and `chatgpt` work as providers too) uses only that provider's route. Keep `--type` and `--difficulty`; the difficulty sets its effort (quick low, routine medium, hard high, critical xhigh).
+- `--effort LEVEL`: with `--model` only, run at `low`, `medium`, `high`, `xhigh` or `max` instead. Use `max` only when the user asks for it.
 - `--exclude-subscription S`: skip `claude`, `codex`, `cursor`, `opencode-go`, `antigravity` (both pools), `antigravity-gemini` or `antigravity-claude-gpt`; ignored with `--model`.
+
+Ranked picks choose their own effort: each model runs at the cheapest effort that keeps it in the difficulty's score band, never max. Copy the options exactly.
 
 If the saved scores are 7 or more days old, `pick.py` fetches fresh ones first (one stderr line says so). Each pick prints `TYPE/LEVEL → MODEL via PROVIDER (MODEL_ID) options {…} — reason`, then `alternates:` and `warning:` lines.
 
@@ -79,7 +82,7 @@ Before delegating, print each pick line verbatim as one line, prefixed `Routing:
 
 ## On failure
 
-1. Retry once one effort step up: rerun with `--model MODEL --difficulty NEXT_LEVEL`. Skip on rate-limit or quota errors, or at critical.
+1. Retry once one effort step up: rerun with `--model MODEL --effort NEXT`, where NEXT is the level after the pick's (`--json` field `level`: low → medium → high → xhigh). Skip on rate-limit or quota errors, or when the pick ran at xhigh or max.
 2. If the user named the model: stop and report the task blocked. Never move to an alternate.
 3. Otherwise rerun the original command with `--exclude-subscription` set to the failed pick's `--json` field `subscription`, copied exactly (an Antigravity pick gives its pool, so the other pool stays usable). An Antigravity error that is not a quota or rate-limit error (sign-in, outage) takes `antigravity` instead. Use its first pick. Exit 5 here means blocked.
 4. Then report the task blocked.
@@ -104,7 +107,7 @@ Run on "set up the model router" or after exit 6. Repeat `python3 ~/.agents/skil
 ## Refresh the router
 
 1. `python3 ~/.agents/skills/model-router/refresh.py`. Exit 2 (no AA key), 3 (AA error, or AA data with no scorable models; nothing is written) or 6 (not set up): report it, continue.
-2. T3 Code: diff `orchestrator_capabilities` (each provider) against `routes.json`: new and removed models, changed effort values. List new models as "unmapped" with a suggested entry (copy its shape from `routes.example.json`); don't add them.
+2. T3 Code: diff `orchestrator_capabilities` (each provider) against `routes.json`: new and removed models, changed effort values (including routes with no `xhigh` value whose model now offers xhigh). List new models as "unmapped" with a suggested entry (copy its shape from `routes.example.json`); don't add them.
 3. Ping every route in `routes.json` (any status, except never-route items) as in Setup step 3. Record results with `python3 ~/.agents/skills/model-router/setup_router.py mark`; a `blocked` route stays `blocked` if it fails the same way.
 4. Rerun step 1 with `--input ~/.agents/skills/model-router/data/aa-latest.json` (no AA request) so the scorecard shows the new statuses.
 5. Run `python3 ~/.agents/skills/model-router/usage.py --refresh`, then summarise: pick changes (`changelog.md`), new or failing models, the usage table, actions for the user.

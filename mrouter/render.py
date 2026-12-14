@@ -1,7 +1,7 @@
 """Scorecard and changelog rendering."""
 from __future__ import annotations
 
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 from .aa import AAModel
 from .policy import DIFFICULTIES, choose, eligible
@@ -24,14 +24,15 @@ def _cell(routes: Routes, pick) -> str:
     return f"{pick.model_name} via {pick.provider} ({effort})"
 
 
-def picks_table(routes: Routes, aa_by_key: Dict[str, AAModel], now: float) -> Dict[str, Dict[str, Dict[str, str]]]:
+def picks_table(routes: Routes, aa_by_key: Dict[str, AAModel], now: float,
+                efforts_by_key: Optional[Dict[str, Dict[str, AAModel]]] = None) -> Dict[str, Dict[str, Dict[str, str]]]:
     out: Dict[str, Dict[str, Dict[str, str]]] = {}
     for tkey, task in TASK_TYPES.items():
         out[tkey] = {}
         for diff in DIFFICULTIES:
             row: Dict[str, str] = {}
             for env in ENVS:
-                cands = eligible(task, diff, routes, aa_by_key, env)
+                cands = eligible(task, diff, routes, aa_by_key, env, efforts_by_key=efforts_by_key)
                 picks, _, _ = choose(task, diff, cands, {}, now, env)
                 row[env] = _cell(routes, picks[0]) if picks else NONE_CELL
             out[tkey][diff] = row
@@ -68,7 +69,8 @@ def render_scorecard(fetched: str, tier: str, routes: Routes, aa_by_key: Dict[st
     if synthetic:
         L += [SYNTHETIC_LINE, ""]
     para = ("These are fallback picks computed with neutral usage. `pick.py` balances usage live, "
-            "so real picks can differ.")
+            "so real picks can differ. Rankings show each model's best score at any effort; picks use its score "
+            "at the effort it runs at.")
     if tier == "free":
         para += (" On the free tier, coding, research, long documents and screenshots all rank by "
                  "the overall intelligence index.")
