@@ -478,6 +478,11 @@ class EffortTests(unittest.TestCase):
         self.assertEqual((picks[0].level, picks[0].options), ("medium", {"variant": "medium"}))
         picks, _, _ = self.choose("hard", {"Kimi Pro": dict(medium=(58.0, 0.2), high=(61.0, 0.3))}, u)
         self.assertEqual((picks[0].level, picks[0].options, picks[0].score), ("medium", {"variant": "medium"}, 58.0))
+        # Kimi runs hard at medium (60), so 60 sets the bar, not Sol's 45 at high.
+        picks, alts, _ = self.choose("hard", {"Kimi Pro": dict(medium=(60.0, 0.5), high=(65.0, 0.8)),
+                                              "GPT Sol": dict(medium=(40.0, 0.2), high=(45.0, 0.3))},
+                                     usage(opencode_go=0.5, codex=0.1))
+        self.assertEqual((keys(picks), keys(alts)), (["kimi"], []))
 
     def test_band_uses_the_next_effort_in_range_when_none_is_scored_at_its_own(self):
         # AA ran Sol only at high and max: routine has no medium score to measure against, so it measures at high.

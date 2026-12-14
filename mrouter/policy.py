@@ -240,16 +240,19 @@ def _cost(s: Scored) -> float:
 
 def _band_top(difficulty: str, candidates: List[Candidate], env: str,
               exclude_subscriptions: Sequence[str]) -> Optional[float]:
-    """The best score at the difficulty's own effort, or at the range's other effort when AA scored no candidate
-    at it. A model AA scored at one effort counts with that row."""
+    """The best score at the difficulty's own effort, each route measured where it would run it (a level lower
+    where it would send too much); at the range's other effort when AA scored no candidate there. A model AA
+    scored at one effort counts with that row."""
     own = EFFORT_FOR[difficulty]
-    for level in [own] + [x for x in _range(difficulty) if x != own]:
-        top = max((s.score for c in candidates for r in ok_routes(c.model, env, exclude_subscriptions)
-                   if level in _route_levels(r, difficulty) for s in [_score_at(c, r, level)] if s is not None),
-                  default=None)
-        if top is not None:
-            return top
-    return None
+
+    def top(levels: Callable[[Candidate, Route], List[str]]) -> Optional[float]:
+        return max((s.score for c in candidates for r in ok_routes(c.model, env, exclude_subscriptions)
+                    for lvl in levels(c, r) for s in [_score_at(c, r, lvl)] if s is not None), default=None)
+
+    first = top(lambda c, r: _levels(c, r, difficulty, fixed=True))
+    if first is not None:
+        return first
+    return top(lambda c, r: [x for x in _route_levels(r, difficulty) if x != own])
 
 
 def _passes(difficulty: str, s: Scored, top: Optional[float]) -> bool:
