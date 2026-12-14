@@ -61,9 +61,9 @@ flowchart LR
 | Difficulty | Candidates | Order | Effort |
 |---|---|---|---|
 | `quick` | overall score of 25 or more | lowest pace, then cheapest | low or medium |
-| `routine` | within 5 points of the best task score at medium effort | lowest pace, then cheapest | low to high |
-| `hard` | within 3 points of the best at high effort | lowest pace, then cheapest | low to xhigh |
-| `critical` | every model, premium ones included | best score | up to xhigh |
+| `routine` | within 5 points of the best task score at medium effort | lowest pace, then cheapest | medium or high |
+| `hard` | within 3 points of the best at high effort | lowest pace, then cheapest | medium or high |
+| `critical` | every model, premium ones included | best score | xhigh |
 
 *Pace* is explained under [Balancing your subscriptions](#balancing-your-subscriptions). Effort is explained [below](#effort).
 
@@ -77,11 +77,13 @@ flowchart LR
 
 Artificial Analysis scores most models at several effort levels, and a model's score can fall by 20 points or more between its highest and lowest effort. How far it falls differs from model to model. So each model is scored at the effort it would actually run at, not at its best.
 
-- **Cheapest effort that qualifies.** A model runs at the effort with the lowest cost per task that keeps it in the difficulty's band. That is usually the lowest qualifying effort. Where a lower effort costs more per task, the cheaper higher one wins.
-- **At most one step up.** To qualify, a model may go one step above the difficulty's own effort (quick: medium, routine: high, hard: xhigh). Models that would need more are left out.
-- **Critical** takes the best score at up to xhigh, at the cheapest effort that reaches it.
-- **Max is never picked by itself.** It typically costs far more than xhigh for a few points at most. Ask for it by naming the model: `pick.py --model opus-5.5 --effort max`.
-- **Models scored at only one effort** are ranked by that score and run at the difficulty's own effort: low, medium, high or xhigh. So are councils and named models, unless you pass `--effort`.
+- **Cheapest effort that qualifies.** A model runs at the effort with the lowest cost per task that keeps it in the difficulty's band: quick work at low or medium, routine and hard work at medium or high. That is usually the lowest qualifying effort. Where a lower effort costs more per task, the cheaper higher one wins. Models that qualify at neither are left out.
+- **Low is for quick work only.** At low effort a model often needs retries and follow-ups that cost more than it saved.
+- **Critical runs at xhigh** and takes the best score there.
+- **Max is never picked by itself**, even on a route whose provider sends max for a lower level. It typically costs far more than xhigh for a few points at most. Ask for it by naming the model: `pick.py --model opus-5.5 --effort max`.
+- **Skipped efforts.** Where Artificial Analysis didn't score an effort, a model is scored there with its next lower effort's score and its next higher effort's cost.
+- **Models scored at only one effort** use that score at every effort and run at the difficulty's own effort: low, medium, high or xhigh. That row is often their highest effort, so they can look stronger at lower efforts than they are.
+- **Councils** run every member at the council's effort (high, or xhigh at critical) and rank members by their score there. Named models run at the difficulty's own effort unless you pass `--effort`.
 
 Each task type is scored from a different part of the Artificial Analysis data:
 
@@ -263,6 +265,7 @@ antigravity-claude-gpt ok       pace 0.10  5h 0% (resets 2026-12-10)  weekly 5% 
 | `--count N` | N parallel subagents, spread across subscriptions |
 | `--council` | the top model from each of three vendors |
 | `--model NAME` | a named model: key, family (`Gemini`), model id, or `provider:model` |
+| `--effort LEVEL` | with `--model`: run at `low`, `medium`, `high`, `xhigh` or `max` instead of the difficulty's effort |
 | `--vision` | must see images |
 | `--min-context TOKENS` | needs a large context window |
 | `--exclude-subscription S` | skip `claude`, `codex`, `cursor`, `opencode-go`, `antigravity` (both pools), `antigravity-gemini` or `antigravity-claude-gpt` |
@@ -344,7 +347,7 @@ git -C ~/.agents/skills/model-router pull
 
 Your `routes.json` and data are left alone. To pick up models newly added to `routes.example.json`, copy their entries into your `routes.json`, or rerun `setup_router.py init --force` and ping again.
 
-A `routes.json` from before the xhigh effort level still works. Routes without an `xhigh` value run at their `high` value at xhigh (or at their top value, when they stop below max). To let a model run at real xhigh, add `"xhigh": "xhigh"` to that route's `effort_values`; `routes.example.json` has the values for every model.
+A `routes.json` from before the xhigh effort level still works, but most of its routes run critical work at their `high` value (routes that stop below max use their top value), and `setup_router.py check` lists the fix as a to-do. Say "refresh the router" to have your agent add the values, or copy each route's `effort_values` from `routes.example.json`. Where a route's max value was `xhigh`, also set its `max_level` to `xhigh`.
 
 ## Development
 

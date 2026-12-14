@@ -69,13 +69,10 @@ def normalize_name(name: str) -> str:
 
 
 def effort_of(name: str) -> Optional[str]:
-    """The reasoning effort an AA row was run at, from its name: "Claude Opus 5.5 (Xhigh, Default Fallback)" gives
-    "xhigh", "GLM-5.3-Flash Max" gives "max". None when the name gives no effort or the row ran without reasoning."""
-    s = name.lower()
-    words = re.findall(r"[a-z]+", " ".join(re.findall(r"\(([^)]*)\)", s)))
-    toks = re.sub(r"[-_,]", " ", re.sub(r"\([^)]*\)", " ", s)).split()
-    while toks and toks[-1] in _TRAILING:
-        words.append(toks.pop())
+    """The reasoning effort an AA row was run at, from the parentheses in its name: "Claude Opus 5.5 (Xhigh,
+    Default Fallback)" gives "xhigh". None when they give no effort or the row ran without reasoning. Words outside
+    them are part of the model's name ("Qwen4 Max")."""
+    words = re.findall(r"[a-z]+", " ".join(re.findall(r"\(([^)]*)\)", name.lower())))
     if "non" in words:
         return None
     return next((w for w in words if w in EFFORTS), None)

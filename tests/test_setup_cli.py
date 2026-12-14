@@ -84,6 +84,17 @@ class SetupCliTest(unittest.TestCase):
         self.assertEqual((out["routes"], out["scores_fetched"]), ("missing", "never"))
         self.assertEqual(len(out["todo"]), 3 if out["aa_key"] == "missing" else 2)
 
+    def test_check_asks_to_add_xhigh_values(self):
+        self.run_setup("init", "--providers", "claudeAgent")
+        data = self.routes()
+        for m in data["models"]:
+            for rt in m["routes"]:
+                rt["status"] = "ok"
+                rt["effort_values"].pop("xhigh", None)
+        (self.root / "routes.json").write_text(json.dumps(data))
+        out = json.loads(self.run_setup("check", "--json").stdout)
+        self.assertTrue(any("xhigh" in t and "refresh the router" in t for t in out["todo"]), out["todo"])
+
     def test_check_with_key_file(self):
         key = self.root / "config" / "model-router" / "aa-api-key"
         key.parent.mkdir(parents=True)

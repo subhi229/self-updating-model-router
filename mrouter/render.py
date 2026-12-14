@@ -69,8 +69,8 @@ def render_scorecard(fetched: str, tier: str, routes: Routes, aa_by_key: Dict[st
     if synthetic:
         L += [SYNTHETIC_LINE, ""]
     para = ("These are fallback picks computed with neutral usage. `pick.py` balances usage live, "
-            "so real picks can differ. Rankings show each model's best score at any effort; picks use its score "
-            "at the effort it runs at.")
+            "so real picks can differ. Rankings use each model's highest-scoring AA row, usually its top effort; "
+            "picks use its score at the effort it runs at.")
     if tier == "free":
         para += (" On the free tier, coding, research, long documents and screenshots all rank by "
                  "the overall intelligence index.")

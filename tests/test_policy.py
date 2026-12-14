@@ -398,14 +398,19 @@ class EffortTests(unittest.TestCase):
         self.assertIn("score 51 (overall, at medium)", picks[0].reason)
         self.assertEqual(keys(alts), ["neon"])
 
-    def test_hard_steps_up_one_level_to_clear_the_bar(self):
-        # The bar is 3 below the best score at high (Neon 59). Opus clears it only at xhigh, which its
-        # Antigravity route can't reach, so it runs on Claude even though Antigravity is emptier.
+    def test_hard_never_runs_above_high(self):
+        # Opus would clear the bar (3 below Neon's 59 at high) only at xhigh, which hard doesn't use.
         u = usage(claude=0.1, antigravity_claude_gpt=0.0, codex=0.5, antigravity_gemini=0.5)
         picks, alts, _ = self.choose("hard", {"Claude Opus": OPUS, "GPT Sol": SOL, "Gemini Neon": NEON}, u)
-        self.assertEqual((keys(picks), picks[0].provider, picks[0].options, picks[0].score),
-                         (["opus"], "claudeAgent", {"effort": "xhigh"}, 57.0))
-        self.assertEqual(keys(alts), ["neon"])  # Sol tops out at 55 below max
+        self.assertEqual((keys(picks), picks[0].options, picks[0].score), (["neon"], {"thought_level": "high"}, 59.0))
+        self.assertEqual(alts, [])  # Sol tops out at 54 at high
+
+    def test_routine_and_hard_never_run_at_low(self):
+        # Low often costs more in retries than it saves, so only quick work runs at it.
+        sol = dict(SOL, low=(52.0, 0.1))
+        for difficulty in ("routine", "hard"):
+            picks, _, _ = self.choose(difficulty, {"GPT Sol": sol}, {})
+            self.assertEqual((picks[0].level, picks[0].options), ("medium", {"reasoningEffort": "medium"}))
 
     def test_a_lower_effort_that_clears_the_bar_is_used(self):
         neon = dict(NEON, medium=(57.0, 1.7))
@@ -419,13 +424,57 @@ class EffortTests(unittest.TestCase):
         picks, _, _ = self.choose("quick", {"Gemini Neon": neon}, {}, task=TASK_TYPES["quick"])
         self.assertEqual((keys(picks), picks[0].options), (["neon"], {"thought_level": "medium"}))
 
-    def test_critical_caps_at_xhigh_and_takes_the_cheapest_effort_for_the_best_score(self):
-        # Fable scores 64 at max, but critical stops at xhigh, where it scores the same 61 as at high.
+    def test_critical_runs_at_xhigh(self):
+        # Fable scores 64 at max, but critical runs at xhigh, even though high scores the same there.
         u = usage(claude=0.5, codex=0.5, antigravity_gemini=0.5)
         picks, alts, _ = self.choose("critical", {"Claude Fable": FABLE, "Claude Opus": OPUS, "GPT Sol": SOL,
                                                   "Gemini Neon": NEON}, u)
-        self.assertEqual((keys(picks), picks[0].options, picks[0].score), (["fable"], {"effort": "high"}, 61.0))
+        self.assertEqual((keys(picks), picks[0].options, picks[0].score), (["fable"], {"effort": "xhigh"}, 61.0))
         self.assertEqual(keys(alts), ["neon", "sol"])  # Neon's route stops at high (59); unused subscriptions first
+
+    def test_critical_prefers_a_healthy_route_to_a_near_limit_one(self):
+        # Opus scores more on Claude (xhigh) than on Antigravity (capped at high), but Claude is near its limit.
+        u = usage(claude=(0.95, 0.5), antigravity_claude_gpt=0.1)
+        picks, _, warnings = self.choose("critical", {"Claude Opus": OPUS}, u)
+        self.assertEqual((picks[0].provider, picks[0].options, picks[0].score),
+                         ("antigravity", {"thought_level": "high"}, 44.0))
+        self.assertEqual(warnings, [])
+
+    def test_missing_effort_row_scores_at_the_next_lower_effort(self):
+        # AA ran Sol only at low and max. Routine runs it at medium, scored as low (conservative) and costed as max.
+        picks, _, _ = self.choose("routine", {"GPT Sol": dict(low=(50.0, 0.1), max=(60.0, 0.9))}, {})
+        self.assertEqual((picks[0].level, picks[0].score), ("medium", 50.0))
+        self.assertIn("score 50 (overall, low's score: no AA row at medium)", picks[0].reason)
+
+    def test_council_scores_a_missing_effort_from_the_next_lower_one(self):
+        neon = {k: v for k, v in NEON.items() if k != "high"}
+        data = {"Claude Opus": OPUS, "GPT Sol": SOL, "Gemini Neon": neon}
+        aa_rows = [r for name, levels in data.items() for r in rows(name, **levels)]
+        cands = eligible(CODING, "hard", self.routes, match_aa(self.routes, aa_rows), "t3",
+                         efforts_by_key=match_efforts(self.routes, aa_rows))
+        picks, warnings = council(CODING, cands, {}, NOW, "t3")
+        self.assertEqual((keys(picks), warnings), (["opus", "sol", "neon"], []))
+        self.assertEqual((picks[2].level, picks[2].score), ("high", 54.0))
+
+    def test_ranked_picks_never_send_max(self):
+        # A route whose provider takes only "max" (like Kimi K3) is left to named picks.
+        for r in self.routes.models[4].routes:
+            r.effort_values.update({lvl: "max" for lvl in LEVELS})
+        u = usage(opencode_go=0.1, codex=0.5)
+        for difficulty in ("routine", "hard", "critical"):
+            picks, alts, _ = self.choose(difficulty, {"Kimi Pro": dict(max=(61.0, 0.3)), "GPT Sol": SOL}, u)
+            self.assertNotIn("kimi", keys(picks) + keys(alts), difficulty)
+        self.assertEqual(named_pick(self.routes, "kimi", "hard", "t3", {}, NOW).options, {"variant": "max"})
+
+    def test_next_level_is_the_next_effort_that_changes_what_is_sent(self):
+        r = self.routes
+        self.assertEqual(named_pick(r, "neon", "routine", "t3", {}, NOW).next_level, "high")
+        self.assertIsNone(named_pick(r, "neon", "hard", "t3", {}, NOW).next_level)  # its route stops at high
+        self.assertEqual(named_pick(r, "opus", "hard", "t3", {}, NOW).next_level, "xhigh")
+        self.assertIsNone(named_pick(r, "opus", "critical", "t3", {}, NOW).next_level)  # never max
+        self.assertIsNone(named_pick(r, "opus", "hard", "t3", {}, NOW, effort="max").next_level)
+        picks, _, _ = self.choose("routine", {"GPT Sol": SOL}, {})
+        self.assertEqual((picks[0].level, picks[0].next_level), ("medium", "high"))
 
     def test_quick_floor_uses_the_score_at_the_effort_used(self):
         sol = dict(low=(20.0, 0.1), medium=(30.0, 0.3))

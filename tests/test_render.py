@@ -25,8 +25,8 @@ class RenderTest(unittest.TestCase):
     def test_render_has_attribution_and_sections(self):
         self.assertIn(ATTRIBUTION, self.text)
         self.assertIn("Synthetic test data — run refresh.py with a real API key.", self.text)
-        self.assertIn("Rankings show each model's best score at any effort; picks use its score at the effort "
-                      "it runs at.", self.text)
+        self.assertIn("Rankings use each model's highest-scoring AA row, usually its top effort; picks use its "
+                      "score at the effort it runs at.", self.text)
         for h in ("## Picks", "## Rankings", "## Unmatched"):
             self.assertIn(h, self.text)
         unmatched = self.text.split("## Unmatched")[1]
@@ -57,7 +57,8 @@ class RenderTest(unittest.TestCase):
         table = picks_table(self.routes, match_aa(self.routes, models), 1796083200.0,
                             match_efforts(self.routes, models))
         self.assertEqual(self.table["coding"]["hard"]["claude-code"], "Claude Opus 5.5 via claudeAgent (high)")
-        self.assertEqual(table["coding"]["hard"]["claude-code"], "Claude Opus 5.5 via claudeAgent (xhigh)")
+        self.assertEqual(table["coding"]["hard"]["claude-code"], "Claude Sonnet 5.5 via claudeAgent (high)")
+        self.assertEqual(table["coding"]["routine"]["claude-code"], "Claude Opus 5.5 via claudeAgent (high)")
 
     def test_diff_picks(self):
         new = json.loads(json.dumps(self.table))

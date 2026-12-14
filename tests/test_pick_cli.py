@@ -140,15 +140,17 @@ class PickCliTest(unittest.TestCase):
         path.write_text(json.dumps(raw))
 
     def test_scores_each_model_at_its_effort(self):
-        # Without per-effort rows Opus would run hard at high on its max score (59.4). Scored per effort it
-        # needs xhigh (56.4) to stay within 3 of Sonnet's 55.4, and xhigh is cheaper than Sonnet.
+        # Without per-effort rows Opus would run routine at medium on its max score (59.4). Scored per effort it
+        # needs high (50.4) to stay within 5 of Sonnet's 55.4, and high is cheaper than Sonnet.
         self.add_opus_efforts()
-        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--env", "claude-code", "--json")
+        r = self.run_pick("--type", "coding", "--difficulty", "routine", "--env", "claude-code", "--json")
         self.assertEqual(r.returncode, 0, r.stderr)
         p = json.loads(r.stdout)["picks"][0]
-        self.assertEqual((p["model_key"], p["options"], p["level"], p["score"]),
-                         ("opus-5.5", {"effort": "xhigh", "fastMode": False}, "xhigh", 56.4))
-        self.assertIn("(overall, at xhigh)", p["reason"])
+        self.assertEqual((p["model_key"], p["options"], p["level"], p["next_level"], p["score"]),
+                         ("opus-5.5", {"effort": "high", "fastMode": False}, "high", "xhigh", 50.4))
+        self.assertIn("(overall, at high)", p["reason"])
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--env", "claude-code", "--json")
+        self.assertEqual(json.loads(r.stdout)["picks"][0]["model_key"], "sonnet-5.5")  # Opus is out of band at high
 
     def test_effort_flag_names_an_effort(self):
         r = self.run_pick("--model", "opus-5.5", "--type", "coding", "--difficulty", "routine",

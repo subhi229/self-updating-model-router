@@ -57,7 +57,7 @@ python3 ~/.agents/skills/model-router/pick.py --type TYPE --difficulty LEVEL --e
 - `--effort LEVEL`: with `--model` only, run at `low`, `medium`, `high`, `xhigh` or `max` instead. Use `max` only when the user asks for it.
 - `--exclude-subscription S`: skip `claude`, `codex`, `cursor`, `opencode-go`, `antigravity` (both pools), `antigravity-gemini` or `antigravity-claude-gpt`; ignored with `--model`.
 
-Ranked picks choose their own effort: each model runs at the cheapest effort that keeps it in the difficulty's score band, never max. Copy the options exactly.
+Ranked picks choose their own effort: each model runs at the cheapest effort that keeps it in the difficulty's score band (quick low or medium, routine and hard medium or high, critical xhigh), never max. Copy the options exactly.
 
 If the saved scores are 7 or more days old, `pick.py` fetches fresh ones first (one stderr line says so). Each pick prints `TYPE/LEVEL → MODEL via PROVIDER (MODEL_ID) options {…} — reason`, then `alternates:` and `warning:` lines.
 
@@ -82,7 +82,7 @@ Before delegating, print each pick line verbatim as one line, prefixed `Routing:
 
 ## On failure
 
-1. Retry once one effort step up: rerun with `--model MODEL --effort NEXT`, where NEXT is the level after the pick's (`--json` field `level`: low → medium → high → xhigh). Skip on rate-limit or quota errors, or when the pick ran at xhigh or max.
+1. Retry once one effort step up: rerun with `--model PROVIDER:T3_MODEL --effort NEXT`, from the pick's `--json` fields `provider`, `t3_model` and `next_level` (the next level that changes the options). Skip on rate-limit or quota errors, or when `next_level` is null.
 2. If the user named the model: stop and report the task blocked. Never move to an alternate.
 3. Otherwise rerun the original command with `--exclude-subscription` set to the failed pick's `--json` field `subscription`, copied exactly (an Antigravity pick gives its pool, so the other pool stays usable). An Antigravity error that is not a quota or rate-limit error (sign-in, outage) takes `antigravity` instead. Use its first pick. Exit 5 here means blocked.
 4. Then report the task blocked.

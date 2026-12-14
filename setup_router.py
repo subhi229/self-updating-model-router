@@ -90,13 +90,17 @@ def cmd_check(root: Path, as_json: bool) -> int:
     if not key:
         todo.append("get a free Artificial Analysis API key and store it (README, Setup step 1)")
     if (root / "routes.json").exists():
-        counts = {}
+        counts, no_xhigh = {}, 0
         for m in load_routes(root / "routes.json").models:
             for r in m.routes:
                 counts[r.status] = counts.get(r.status, 0) + 1
+                no_xhigh += bool(r.effort_option) and "xhigh" not in r.effort_values
         report["routes"] = counts
         if not counts.get("ok"):
             todo.append("ping your routes and mark the ones that answer: setup_router.py list / mark")
+        if no_xhigh:
+            todo.append("%d routes have no xhigh effort value and run critical work at high: refresh the router to "
+                        "add them (README, Updating)" % no_xhigh)
     else:
         report["routes"] = "missing"
         todo.append("create routes.json: setup_router.py init [--providers ...]")
