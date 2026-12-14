@@ -520,6 +520,15 @@ class EffortTests(unittest.TestCase):
             picks, _, _ = self.choose(difficulty, {"GPT Sol": sol}, {})
             self.assertEqual((picks[0].level, picks[0].options), ("high", {"reasoningEffort": "high"}), difficulty)
 
+    def test_a_route_that_runs_above_the_own_effort_does_not_set_the_bar(self):
+        # Sol's provider has no medium, so routine runs it at high (70). The bar stays at medium's best (Neon 62).
+        for r in self.routes.models[2].routes:
+            r.effort_values.update(medium="low")
+        picks, _, _ = self.choose("routine", {"GPT Sol": dict(low=(50.0, 0.1), medium=(60.0, 0.2), high=(70.0, 0.3)),
+                                              "Gemini Neon": dict(medium=(62.0, 0.5), high=(66.0, 0.8))},
+                                  usage(antigravity_gemini=0.1, codex=0.5))
+        self.assertEqual((keys(picks), picks[0].level), (["neon"], "medium"))
+
     def test_budget_routes_keep_to_the_range_too(self):
         # Low and medium send the same budget, so medium is really low: routine and hard send high's budget.
         for r in self.routes.models[2].routes:
