@@ -2,7 +2,7 @@ import unittest
 
 from mrouter.aa import AAModel
 from mrouter.pace import SubscriptionUsage, Window
-from mrouter.policy import best_route, choose, council, eligible, match_aa, named_pick
+from mrouter.policy import best_route, choose, council, eligible, match_aa, match_efforts, named_pick
 from mrouter.routes import LEVELS, ModelEntry, Route, Routes
 from mrouter.scoring import TASK_TYPES
 
@@ -15,7 +15,7 @@ DEEP_NOTE = "OpenCode privacy: EU/US hosting only"
 def route(provider, model, max_level="max", option="effort", status="ok", note=""):
     values = {lvl: lvl for lvl in LEVELS}
     if max_level == "high":
-        values["max"] = "high"
+        values["xhigh"] = values["max"] = "high"
     return Route(provider, model, option, values, max_level, {}, status, "2026-12-06", note)
 
 
@@ -114,7 +114,7 @@ class PolicyTests(unittest.TestCase):
     def test_critical_takes_top_including_premium(self):
         picks, _, _ = choose(CODING, "critical", self.cands("critical"), {}, NOW, "t3")
         self.assertEqual(keys(picks), ["fable"])
-        self.assertEqual(picks[0].options, {"effort": "max"})
+        self.assertEqual(picks[0].options, {"effort": "xhigh"})  # max only when named
         self.assertIn("top score", picks[0].reason)
         hard = self.cands("hard")
         self.assertNotIn("fable", keys(hard))
@@ -178,6 +178,7 @@ class PolicyTests(unittest.TestCase):
         u = usage(claude=0.8, antigravity_claude_gpt=0.3)
         self.assertEqual(best_route(opus, "high", "t3", u, NOW).provider, "antigravity")
         self.assertEqual(best_route(opus, "max", "t3", u, NOW).provider, "claudeAgent")
+        self.assertEqual(best_route(opus, "xhigh", "t3", u, NOW).provider, "claudeAgent")
         # Claude near its limit (low pace late in the window): skipped unless it is the only route.
         u = usage(claude=(0.92, 0.99), antigravity_claude_gpt=1.2)
         self.assertEqual(best_route(opus, "high", "t3", u, NOW).provider, "antigravity")
@@ -249,12 +250,12 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual((keys(picks), warnings),
                          (["opus", "sol"], ["council has fewer than 3 vendors"]))
 
-    def test_council_critical_allows_premium_at_max(self):
+    def test_council_critical_allows_premium_at_xhigh(self):
         u = usage(claude=0.5, codex=0.5, antigravity_gemini=0.5)
         picks, warnings = council(CODING, self.cands("critical"), u, NOW, "t3", difficulty="critical")
         self.assertEqual((keys(picks), warnings), (["fable", "sol", "neon"], []))
         self.assertEqual([p.options for p in picks],
-                         [{"effort": "max"}, {"reasoningEffort": "max"}, {"thought_level": "high"}])
+                         [{"effort": "xhigh"}, {"reasoningEffort": "xhigh"}, {"thought_level": "high"}])
         for d in ("quick", "routine", "hard"):  # below critical: hard council, premium dropped, high effort
             picks, _ = council(CODING, self.cands("critical"), u, NOW, "t3", difficulty=d)
             self.assertEqual(keys(picks), ["opus", "sol", "neon"], d)
@@ -280,6 +281,14 @@ class PolicyTests(unittest.TestCase):
         msg = str(cm.exception)
         self.assertTrue(msg.startswith("named model unavailable: DeepSeek Pro ("), msg)
         self.assertIn(DEEP_NOTE, msg)
+
+    def test_named_pick_effort(self):
+        self.assertEqual(named_pick(self.routes, "opus", "critical", "t3", {}, NOW).options, {"effort": "xhigh"})
+        p = named_pick(self.routes, "opus", "routine", "t3", {}, NOW, effort="max")  # max only this way
+        self.assertEqual((p.provider, p.options, p.level), ("claudeAgent", {"effort": "max"}, "max"))
+        u = usage(claude=0.9, antigravity_claude_gpt=0.1)
+        p = named_pick(self.routes, "opus", "critical", "t3", u, NOW, effort="medium")
+        self.assertEqual((p.provider, p.options, p.level), ("antigravity", {"thought_level": "medium"}, "medium"))
 
     def test_named_pick_resolution(self):
         def key_of(query):
@@ -350,6 +359,250 @@ class PolicyTests(unittest.TestCase):
                 pick(unscored)
             self.assertEqual(str(cm.exception),
                              "named model ambiguous: claude op matches Claude Opus, Claude Opus Old")
+
+
+
+def rows(name, **levels):
+    """AA rows for one model, one per effort it was run at: levels maps effort -> (intelligence, cost per task)."""
+    return [AAModel(id=f"{name}-{lvl}", slug=name, name=f"{name} ({lvl.title()})", base_name=name.lower(),
+                    creator="c", intelligence=i, capabilities={}, benchmarks={}, cost_per_task=c,
+                    cost_estimated=False, price_in=None, price_out=None)
+            for lvl, (i, c) in levels.items()]
+
+
+# Made-up per-effort scores: Opus collapses below xhigh, Sol holds up at medium, max costs a lot for little.
+OPUS = dict(low=(28.0, 1.1), medium=(38.0, 2.2), high=(44.0, 3.3), xhigh=(57.0, 5.5), max=(58.0, 9.9))
+SOL = dict(low=(40.0, 0.15), medium=(51.0, 0.35), high=(54.0, 0.5), xhigh=(55.0, 0.65), max=(56.0, 0.9))
+NEON = dict(low=(43.0, 0.8), medium=(54.0, 1.7), high=(59.0, 3.4), xhigh=(61.0, 6.1))
+FABLE = dict(low=(53.0, 2.9), medium=(55.0, 3.6), high=(61.0, 8.5), xhigh=(61.0, 14.0), max=(64.0, 25.0))
+
+
+class EffortTests(unittest.TestCase):
+    """Each model is scored at the effort it would run at, and runs at the cheapest effort that clears the bar."""
+
+    def setUp(self):
+        self.routes = catalog()
+
+    def choose(self, difficulty, data, u, task=CODING, env="t3"):
+        aa_rows = [r for name, levels in data.items() for r in rows(name, **levels)]
+        cands = eligible(task, difficulty, self.routes, match_aa(self.routes, aa_rows), env,
+                         efforts_by_key=match_efforts(self.routes, aa_rows))
+        return choose(task, difficulty, cands, u, NOW, env)
+
+    def test_routine_drops_a_model_that_collapses_at_routine_effort(self):
+        # Opus's best score (58) is in the routine band, but it scores 44 at most up to high: out.
+        u = usage(claude=0.1, codex=0.5, antigravity_gemini=0.5)
+        picks, alts, _ = self.choose("routine", {"Claude Opus": OPUS, "GPT Sol": SOL, "Gemini Neon": NEON}, u)
+        self.assertEqual((keys(picks), picks[0].options, picks[0].score), (["sol"], {"reasoningEffort": "medium"}, 51.0))
+        self.assertEqual(picks[0].level, "medium")
+        self.assertIn("score 51 (overall, at medium)", picks[0].reason)
+        self.assertEqual(keys(alts), ["neon"])
+
+    def test_hard_never_runs_above_high(self):
+        # Opus would clear the bar (3 below Neon's 59 at high) only at xhigh, which hard doesn't use.
+        u = usage(claude=0.1, antigravity_claude_gpt=0.0, codex=0.5, antigravity_gemini=0.5)
+        picks, alts, _ = self.choose("hard", {"Claude Opus": OPUS, "GPT Sol": SOL, "Gemini Neon": NEON}, u)
+        self.assertEqual((keys(picks), picks[0].options, picks[0].score), (["neon"], {"thought_level": "high"}, 59.0))
+        self.assertEqual(alts, [])  # Sol tops out at 54 at high
+
+    def test_routine_and_hard_never_run_at_low(self):
+        # Low often costs more in retries than it saves, so only quick work runs at it.
+        sol = dict(SOL, low=(52.0, 0.1))
+        for difficulty in ("routine", "hard"):
+            picks, _, _ = self.choose(difficulty, {"GPT Sol": sol}, {})
+            self.assertEqual((picks[0].level, picks[0].options), ("medium", {"reasoningEffort": "medium"}))
+
+    def test_a_lower_effort_that_clears_the_bar_is_used(self):
+        neon = dict(NEON, medium=(57.0, 1.7))
+        u = usage(antigravity_gemini=0.1, codex=0.5, claude=0.5)
+        picks, _, _ = self.choose("hard", {"Gemini Neon": neon, "GPT Sol": SOL}, u)
+        self.assertEqual((keys(picks), picks[0].options), (["neon"], {"thought_level": "medium"}))
+
+    def test_cheaper_higher_effort_beats_a_costlier_lower_one(self):
+        # Some models cost more per task at low effort than at medium.
+        neon = dict(low=(56.0, 7.0), medium=(57.0, 6.4), high=(59.0, 7.6))
+        picks, _, _ = self.choose("quick", {"Gemini Neon": neon}, {}, task=TASK_TYPES["quick"])
+        self.assertEqual((keys(picks), picks[0].options), (["neon"], {"thought_level": "medium"}))
+
+    def test_critical_runs_at_xhigh(self):
+        # Fable scores 64 at max, but critical runs at xhigh, even though high scores the same there.
+        u = usage(claude=0.5, codex=0.5, antigravity_gemini=0.5)
+        picks, alts, _ = self.choose("critical", {"Claude Fable": FABLE, "Claude Opus": OPUS, "GPT Sol": SOL,
+                                                  "Gemini Neon": NEON}, u)
+        self.assertEqual((keys(picks), picks[0].options, picks[0].score), (["fable"], {"effort": "xhigh"}, 61.0))
+        self.assertEqual(keys(alts), ["neon", "sol"])  # Neon's route stops at high (59); unused subscriptions first
+
+    def test_critical_prefers_a_healthy_route_to_a_near_limit_one(self):
+        # Opus scores more on Claude (xhigh) than on Antigravity (capped at high), but Claude is near its limit.
+        u = usage(claude=(0.95, 0.5), antigravity_claude_gpt=0.1)
+        picks, _, warnings = self.choose("critical", {"Claude Opus": OPUS}, u)
+        self.assertEqual((picks[0].provider, picks[0].options, picks[0].score),
+                         ("antigravity", {"thought_level": "high"}, 44.0))
+        self.assertEqual(warnings, [])
+
+    def test_missing_effort_row_scores_at_the_next_lower_effort(self):
+        # AA ran Sol only at low and max. Routine runs it at medium, scored as low (conservative) and costed as max,
+        # so Neon (0.5 a task) comes first.
+        picks, alts, _ = self.choose("routine", {"GPT Sol": dict(low=(50.0, 0.1), max=(60.0, 0.9)),
+                                                 "Gemini Neon": dict(medium=(52.0, 0.5), high=(53.0, 0.6))}, {})
+        self.assertEqual((keys(picks), keys(alts)), (["neon"], ["sol"]))
+        self.assertEqual((alts[0].level, alts[0].score), ("medium", 50.0))
+        self.assertIn("score 50 (overall, low's score: no AA row at medium)", alts[0].reason)
+
+    def test_council_scores_a_missing_effort_from_the_next_lower_one(self):
+        neon = {k: v for k, v in NEON.items() if k != "high"}
+        data = {"Claude Opus": OPUS, "GPT Sol": SOL, "Gemini Neon": neon}
+        aa_rows = [r for name, levels in data.items() for r in rows(name, **levels)]
+        cands = eligible(CODING, "hard", self.routes, match_aa(self.routes, aa_rows), "t3",
+                         efforts_by_key=match_efforts(self.routes, aa_rows))
+        picks, warnings = council(CODING, cands, {}, NOW, "t3")
+        self.assertEqual((keys(picks), warnings), (["opus", "sol", "neon"], []))
+        self.assertEqual((picks[2].level, picks[2].score), ("high", 54.0))
+
+    def test_ranked_picks_never_send_max(self):
+        # A route whose provider takes only "max" (like Kimi K3) is left to named picks.
+        for r in self.routes.models[4].routes:
+            r.effort_values.update({lvl: "max" for lvl in LEVELS})
+        u = usage(opencode_go=0.1, codex=0.5)
+        for difficulty in ("routine", "hard", "critical"):
+            picks, alts, _ = self.choose(difficulty, {"Kimi Pro": dict(max=(61.0, 0.3)), "GPT Sol": SOL}, u)
+            self.assertEqual((keys(picks), keys(alts)), (["sol"], []), difficulty)
+        self.assertEqual(named_pick(self.routes, "kimi", "hard", "t3", {}, NOW).options, {"variant": "max"})
+
+    def test_the_ceiling_applies_to_what_the_route_sends(self):
+        # Some providers have no high setting, so the catalog maps high to their xhigh. Hard work runs at medium there.
+        for r in self.routes.models[4].routes:
+            r.effort_values.update(high="xhigh", xhigh="xhigh", max="xhigh")
+        u = usage(opencode_go=0.1)
+        picks, _, _ = self.choose("hard", {"Kimi Pro": dict(max=(61.0, 0.3))}, u)
+        self.assertEqual((picks[0].level, picks[0].options), ("medium", {"variant": "medium"}))
+        picks, _, _ = self.choose("hard", {"Kimi Pro": dict(medium=(58.0, 0.2), high=(61.0, 0.3))}, u)
+        self.assertEqual((picks[0].level, picks[0].options, picks[0].score), ("medium", {"variant": "medium"}, 58.0))
+        # Kimi runs hard at medium (60), so 60 sets the bar, not Sol's 45 at high.
+        picks, alts, _ = self.choose("hard", {"Kimi Pro": dict(medium=(60.0, 0.5), high=(65.0, 0.8)),
+                                              "GPT Sol": dict(medium=(40.0, 0.2), high=(45.0, 0.3))},
+                                     usage(opencode_go=0.5, codex=0.1))
+        self.assertEqual((keys(picks), keys(alts)), (["kimi"], []))
+
+    def test_band_uses_the_next_effort_in_range_when_none_is_scored_at_its_own(self):
+        # AA ran Sol only at high and max: routine has no medium score to measure against, so it measures at high.
+        picks, _, _ = self.choose("routine", {"GPT Sol": dict(high=(54.0, 0.5), max=(56.0, 0.9))}, {})
+        self.assertEqual((keys(picks), picks[0].level, picks[0].score), (["sol"], "high", 54.0))
+
+    def test_task_score_counts_on_a_row_without_an_overall_score(self):
+        legal = TASK_TYPES["legal"]
+        aa_rows = [AAModel(id=f"sol-{e}", slug="sol", name=f"GPT Sol ({e.title()})", base_name="gpt sol", creator="c",
+                           intelligence=i, capabilities={"legal": v}, benchmarks={}, cost_per_task=1.0,
+                           cost_estimated=False, price_in=None, price_out=None)
+                   for e, i, v in (("high", None, 40.0), ("max", 60.0, 90.0))]
+        cands = eligible(legal, "hard", self.routes, match_aa(self.routes, aa_rows), "t3",
+                         efforts_by_key=match_efforts(self.routes, aa_rows))
+        picks, _, _ = choose(legal, "hard", cands, {}, NOW, "t3")
+        self.assertEqual((picks[0].level, picks[0].score), ("high", 40.0))
+
+    def test_provider_values_that_are_not_effort_names_score_by_level(self):
+        # A provider that takes a thinking budget: AA's rows are still named by effort.
+        for r in self.routes.models[3].routes:
+            r.effort_values.update(low="1024", medium="4096", high="16384", xhigh="16384", max="16384")
+        picks, _, _ = self.choose("hard", {"Gemini Neon": NEON}, {})
+        self.assertEqual((picks[0].options, picks[0].score), ({"thought_level": "16384"}, 59.0))
+        self.assertIn("(overall, at high)", picks[0].reason)
+        # Critical sends the same budget as high, so it gets high's score, not xhigh's.
+        picks, _, _ = self.choose("critical", {"Gemini Neon": NEON}, {})
+        self.assertEqual((picks[0].level, picks[0].options, picks[0].score), ("xhigh", {"thought_level": "16384"}, 59.0))
+
+    def test_routine_and_hard_never_send_low_where_the_route_offers_more(self):
+        # A provider with no medium setting: the catalog maps medium to its low. Routine and hard send high instead.
+        for r in self.routes.models[2].routes:
+            r.effort_values.update(medium="low")
+        sol = dict(low=(59.0, 0.1), high=(60.0, 0.5))
+        for difficulty in ("routine", "hard"):
+            picks, _, _ = self.choose(difficulty, {"GPT Sol": sol}, {})
+            self.assertEqual((picks[0].level, picks[0].options), ("high", {"reasoningEffort": "high"}), difficulty)
+
+    def test_a_route_that_runs_above_the_own_effort_does_not_set_the_bar(self):
+        # Sol's provider has no medium, so routine runs it at high (70). The bar stays at medium's best (Neon 62).
+        for r in self.routes.models[2].routes:
+            r.effort_values.update(medium="low")
+        picks, _, _ = self.choose("routine", {"GPT Sol": dict(low=(50.0, 0.1), medium=(60.0, 0.2), high=(70.0, 0.3)),
+                                              "Gemini Neon": dict(medium=(62.0, 0.5), high=(66.0, 0.8))},
+                                  usage(antigravity_gemini=0.1, codex=0.5))
+        self.assertEqual((keys(picks), picks[0].level), (["neon"], "medium"))
+        # A provider with no medium that maps it up to high: Sol's medium is really high (70), so it doesn't count.
+        for r in self.routes.models[2].routes:
+            r.effort_values.update(medium="high")
+        picks, _, _ = self.choose("routine", {"GPT Sol": dict(medium=(60.0, 0.2), high=(70.0, 0.3)),
+                                              "Gemini Neon": dict(medium=(62.0, 0.5), high=(64.0, 0.8))},
+                                  usage(antigravity_gemini=0.1, codex=0.5))
+        self.assertEqual((keys(picks), picks[0].level), (["neon"], "medium"))
+
+    def test_budget_routes_keep_to_the_range_too(self):
+        # Low and medium send the same budget, so medium is really low: routine and hard send high's budget.
+        for r in self.routes.models[2].routes:
+            r.effort_values.update(low="1024", medium="1024", high="16384", xhigh="16384", max="16384")
+        sol = dict(low=(59.0, 0.1), high=(60.0, 0.5))
+        for difficulty in ("routine", "hard"):
+            picks, _, _ = self.choose(difficulty, {"GPT Sol": sol}, {})
+            self.assertEqual((picks[0].level, picks[0].options), ("high", {"reasoningEffort": "16384"}), difficulty)
+
+    def test_effort_rows_count_whatever_order_aa_lists_them_in(self):
+        legal = TASK_TYPES["legal"]
+
+        def row(e, v):
+            return AAModel(id=f"sol-{e}", slug="sol", name=f"GPT Sol ({e.title()})", base_name="gpt sol", creator="c",
+                           intelligence=None, capabilities={} if v is None else {"legal": v}, benchmarks={},
+                           cost_per_task=1.0, cost_estimated=False, price_in=None, price_out=None)
+
+        for aa_rows in ([row("low", None), row("medium", 75.0), row("high", 80.0)],
+                        [row("high", 80.0), row("medium", 75.0), row("low", None)],
+                        [row("low", None), row("high", 80.0)], [row("high", 80.0), row("low", None)]):
+            cands = eligible(legal, "hard", self.routes, match_aa(self.routes, aa_rows), "t3",
+                             efforts_by_key=match_efforts(self.routes, aa_rows))
+            picks, _, _ = choose(legal, "hard", cands, {}, NOW, "t3")
+            self.assertEqual((keys(picks), picks[0].level, picks[0].score), (["sol"], "high", 80.0))
+
+    def test_next_level_is_the_next_effort_that_changes_what_is_sent(self):
+        r = self.routes
+        self.assertEqual(named_pick(r, "neon", "routine", "t3", {}, NOW).next_level, "high")
+        self.assertIsNone(named_pick(r, "neon", "hard", "t3", {}, NOW).next_level)  # its route stops at high
+        self.assertEqual(named_pick(r, "opus", "hard", "t3", {}, NOW).next_level, "xhigh")
+        self.assertIsNone(named_pick(r, "opus", "critical", "t3", {}, NOW).next_level)  # never max
+        self.assertIsNone(named_pick(r, "opus", "hard", "t3", {}, NOW, effort="max").next_level)
+        picks, _, _ = self.choose("routine", {"GPT Sol": SOL}, {})
+        self.assertEqual((picks[0].level, picks[0].next_level), ("medium", "high"))
+
+    def test_quick_floor_uses_the_score_at_the_effort_used(self):
+        sol = dict(low=(20.0, 0.1), medium=(30.0, 0.3))
+        u = usage(codex=0.1, antigravity_gemini=0.5)
+        picks, _, _ = self.choose("quick", {"GPT Sol": sol, "Gemini Neon": NEON}, u, task=TASK_TYPES["quick"])
+        self.assertEqual((keys(picks), picks[0].options), (["sol"], {"reasoningEffort": "medium"}))
+
+    def test_model_with_one_scored_effort_keeps_the_difficulty_effort(self):
+        u = usage(opencode_go=0.1, codex=0.5)
+        picks, _, _ = self.choose("hard", {"Kimi Pro": dict(max=(61.0, 0.3)), "GPT Sol": SOL}, u)
+        self.assertEqual((keys(picks), picks[0].options, picks[0].score), (["kimi"], {"variant": "high"}, 61.0))
+        self.assertIn("score 61 (overall);", picks[0].reason)
+
+    def test_match_efforts(self):
+        routes = catalog()
+        aa_rows = (rows("Claude Opus", **OPUS) + rows("Kimi Pro", max=(50.0, 1.0), low=(None, 1.0))
+                   + rows("GPT Sol", high=(55.0, 0.6), xhigh=(56.0, 0.7))
+                   + [AAModel(id="x", slug="x", name="GPT Sol (Special Edition, xhigh)", base_name="gpt sol",
+                              creator="c", intelligence=50.0, capabilities={}, benchmarks={}, cost_per_task=1.0,
+                              cost_estimated=False, price_in=None, price_out=None),
+                      AAModel(id="y", slug="y", name="Claude Opus (Non-reasoning, High)",
+                              base_name="claude opus", creator="c", intelligence=20.0, capabilities={},
+                              benchmarks={}, cost_per_task=1.0, cost_estimated=False, price_in=None,
+                              price_out=None)])
+        got = match_efforts(routes, aa_rows)
+        self.assertEqual(sorted(got), ["kimi", "opus", "sol"])  # rows without an overall score are kept
+        self.assertIsNone(got["kimi"]["low"].intelligence)
+        cands = eligible(CODING, "hard", routes, match_aa(routes, aa_rows), "t3", efforts_by_key=got)
+        self.assertEqual({c.model.key: sorted(c.efforts) for c in cands if c.model.key == "kimi"},
+                         {"kimi": []})  # Kimi has one scored effort: not per-effort
+        self.assertEqual(sorted(got["opus"]), sorted(LEVELS))
+        self.assertEqual(got["opus"]["high"].intelligence, 44.0)  # the non-reasoning row is not an effort
+        self.assertEqual(got["sol"]["xhigh"].intelligence, 56.0)  # duplicates: the best-scoring row
 
 
 if __name__ == "__main__":

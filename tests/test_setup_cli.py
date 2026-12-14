@@ -84,6 +84,20 @@ class SetupCliTest(unittest.TestCase):
         self.assertEqual((out["routes"], out["scores_fetched"]), ("missing", "never"))
         self.assertEqual(len(out["todo"]), 3 if out["aa_key"] == "missing" else 2)
 
+    def test_check_asks_to_add_xhigh_values(self):
+        self.run_setup("init", "--providers", "claudeAgent")
+        data = self.routes()
+        for m in data["models"]:
+            for rt in m["routes"]:
+                rt["status"] = "ok"
+                rt["effort_values"].pop("xhigh", None)
+        (self.root / "routes.json").write_text(json.dumps(data))
+        out = json.loads(self.run_setup("check", "--json").stdout)
+        self.assertFalse([t for t in out["todo"] if "xhigh" in t])  # the catalog still works: a note, not a to-do
+        n = sum(1 for m in data["models"] for rt in m["routes"] if rt["effort_option"])
+        self.assertEqual(out["notes"], ["%d routes have no xhigh effort value, so they send their high value at "
+                                        "xhigh: refresh the router to add them (README, Updating)" % n])
+
     def test_check_with_key_file(self):
         key = self.root / "config" / "model-router" / "aa-api-key"
         key.parent.mkdir(parents=True)

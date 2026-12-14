@@ -39,6 +39,20 @@ class AATests(unittest.TestCase):
         self.assertEqual(n("Qwen3.5 122B A10B Non-reasoning"), "qwen3.5 122b a10b")
         self.assertEqual(n("Tencent Hy4"), "tencent hy4")
 
+    def test_effort_of(self):
+        e = aa.effort_of
+        self.assertEqual(e("Claude Opus 5.5 (Xhigh, Default Fallback)"), "xhigh")
+        self.assertEqual(e("GPT-6.2 Astra (xhigh)"), "xhigh")
+        self.assertEqual(e("GPT-6 Sol (Daybreak Blue, max)"), "max")
+        self.assertEqual(e("GLM-5.3-Flash (Max)"), "max")
+        self.assertIsNone(e("Qwen4 Max"))  # a product name, not an effort: AA puts efforts in parentheses
+        self.assertIsNone(e("Mistral Medium 3"))
+        self.assertEqual(e("Gemini 4 Neon (Low)"), "low")
+        self.assertIsNone(e("Claude Opus 4.6 (Non-reasoning, High)"))
+        self.assertIsNone(e("Qwen3.5 122B A10B Non-reasoning"))
+        self.assertIsNone(e("Claude 4.5 Haiku (Reasoning)"))
+        self.assertIsNone(e("Kimi K3.1 Pro"))
+
     def test_parse_fixture(self):
         models = aa.parse_models(_fixture())
         self.assertEqual(len(models), 25)

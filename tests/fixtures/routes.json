@@ -20,6 +20,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -38,6 +39,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "high",
             "max": "high"
           },
           "max_level": "high",
@@ -68,6 +70,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -84,6 +87,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "high",
             "max": "high"
           },
           "max_level": "high",
@@ -114,6 +118,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -130,6 +135,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -160,6 +166,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -178,6 +185,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -210,6 +218,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -242,6 +251,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -274,6 +284,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -306,6 +317,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "high",
             "max": "max"
           },
           "max_level": "max",
@@ -338,6 +350,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "high",
             "max": "max"
           },
           "max_level": "max",
@@ -370,6 +383,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -400,6 +414,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "high",
             "max": "max"
           },
           "max_level": "max",
@@ -431,6 +446,7 @@
             "low": "",
             "medium": "",
             "high": "",
+            "xhigh": "",
             "max": ""
           },
           "max_level": "max",
@@ -461,6 +477,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -491,6 +508,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -521,6 +539,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -537,6 +556,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -569,6 +589,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -585,6 +606,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -617,6 +639,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -633,6 +656,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -665,6 +689,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -681,6 +706,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -697,6 +723,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -729,6 +756,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -745,6 +773,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -777,6 +806,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -793,6 +823,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -825,6 +856,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -841,6 +873,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -873,6 +906,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -889,6 +923,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -919,9 +954,10 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "xhigh"
           },
-          "max_level": "high",
+          "max_level": "xhigh",
           "fixed_options": {
             "fastMode": false
           },
@@ -937,9 +973,10 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "xhigh"
           },
-          "max_level": "high",
+          "max_level": "xhigh",
           "fixed_options": {},
           "status": "ok",
           "checked": "2026-12-06",
@@ -967,9 +1004,10 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "xhigh"
           },
-          "max_level": "high",
+          "max_level": "xhigh",
           "fixed_options": {},
           "status": "ok",
           "checked": "2026-12-06",
@@ -983,9 +1021,10 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "xhigh"
           },
-          "max_level": "high",
+          "max_level": "xhigh",
           "fixed_options": {},
           "status": "blocked",
           "checked": "2026-12-06",
@@ -1013,9 +1052,10 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "xhigh"
           },
-          "max_level": "high",
+          "max_level": "xhigh",
           "fixed_options": {},
           "status": "ok",
           "checked": "2026-12-06",
@@ -1029,9 +1069,10 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "xhigh"
           },
-          "max_level": "high",
+          "max_level": "xhigh",
           "fixed_options": {},
           "status": "blocked",
           "checked": "2026-12-06",
@@ -1059,6 +1100,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "high",
             "max": "high"
           },
           "max_level": "high",
@@ -1075,6 +1117,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "high",
             "max": "high"
           },
           "max_level": "high",
@@ -1105,6 +1148,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "high",
             "max": "high"
           },
           "max_level": "high",
@@ -1135,6 +1179,7 @@
             "low": "low",
             "medium": "high",
             "high": "high",
+            "xhigh": "high",
             "max": "max"
           },
           "max_level": "max",
@@ -1165,6 +1210,7 @@
             "low": "max",
             "medium": "max",
             "high": "max",
+            "xhigh": "max",
             "max": "max"
           },
           "max_level": "max",
@@ -1195,6 +1241,7 @@
             "low": "low",
             "medium": "high",
             "high": "high",
+            "xhigh": "high",
             "max": "max"
           },
           "max_level": "max",
@@ -1225,6 +1272,7 @@
             "low": "low",
             "medium": "high",
             "high": "high",
+            "xhigh": "high",
             "max": "max"
           },
           "max_level": "max",
@@ -1255,6 +1303,7 @@
             "low": "low",
             "medium": "high",
             "high": "high",
+            "xhigh": "high",
             "max": "max"
           },
           "max_level": "max",
@@ -1286,9 +1335,10 @@
             "low": "low",
             "medium": "high",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "xhigh"
           },
-          "max_level": "high",
+          "max_level": "xhigh",
           "fixed_options": {},
           "status": "ok",
           "checked": "2026-12-06",
@@ -1317,9 +1367,10 @@
             "low": "low",
             "medium": "medium",
             "high": "xhigh",
+            "xhigh": "xhigh",
             "max": "xhigh"
           },
-          "max_level": "high",
+          "max_level": "xhigh",
           "fixed_options": {},
           "status": "ok",
           "checked": "2026-12-06",
@@ -1347,6 +1398,7 @@
             "low": "high",
             "medium": "high",
             "high": "high",
+            "xhigh": "high",
             "max": "max"
           },
           "max_level": "max",
@@ -1375,9 +1427,10 @@
             "low": "low",
             "medium": "medium",
             "high": "xhigh",
+            "xhigh": "xhigh",
             "max": "xhigh"
           },
-          "max_level": "high",
+          "max_level": "xhigh",
           "fixed_options": {},
           "status": "ok",
           "checked": "2026-12-06",
@@ -1405,6 +1458,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -1435,6 +1489,7 @@
             "low": "low",
             "medium": "medium",
             "high": "high",
+            "xhigh": "xhigh",
             "max": "max"
           },
           "max_level": "max",
@@ -1465,6 +1520,7 @@
             "low": "",
             "medium": "",
             "high": "",
+            "xhigh": "",
             "max": ""
           },
           "max_level": "max",
@@ -1495,6 +1551,7 @@
             "low": "",
             "medium": "",
             "high": "",
+            "xhigh": "",
             "max": ""
           },
           "max_level": "max",
@@ -1525,6 +1582,7 @@
             "low": "",
             "medium": "",
             "high": "",
+            "xhigh": "",
             "max": ""
           },
           "max_level": "max",
@@ -1556,6 +1614,7 @@
             "low": "high",
             "medium": "high",
             "high": "high",
+            "xhigh": "high",
             "max": "high"
           },
           "max_level": "high",
@@ -1587,6 +1646,7 @@
             "low": "high",
             "medium": "high",
             "high": "high",
+            "xhigh": "high",
             "max": "high"
           },
           "max_level": "high",
@@ -1618,6 +1678,7 @@
             "low": "low",
             "medium": "high",
             "high": "high",
+            "xhigh": "high",
             "max": "high"
           },
           "max_level": "high",
@@ -1646,6 +1707,7 @@
             "low": "high",
             "medium": "high",
             "high": "high",
+            "xhigh": "high",
             "max": "high"
           },
           "max_level": "high",
@@ -1677,6 +1739,7 @@
             "low": "high",
             "medium": "high",
             "high": "high",
+            "xhigh": "high",
             "max": "max"
           },
           "max_level": "max",
@@ -1708,6 +1771,7 @@
             "low": "low",
             "medium": "high",
             "high": "high",
+            "xhigh": "high",
             "max": "max"
           },
           "max_level": "max",
@@ -1738,6 +1802,7 @@
             "low": "",
             "medium": "",
             "high": "",
+            "xhigh": "",
             "max": ""
           },
           "max_level": "max",
@@ -1768,6 +1833,7 @@
             "low": "",
             "medium": "",
             "high": "",
+            "xhigh": "",
             "max": ""
           },
           "max_level": "max",

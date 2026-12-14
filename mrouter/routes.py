@@ -6,7 +6,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-LEVELS = ("low", "medium", "high", "max")
+from .aa import EFFORTS
+
+LEVELS = EFFORTS  # the router's effort levels are AA's effort names
 
 _SUBSCRIPTIONS = {
     "claudeAgent": "claude",
@@ -83,8 +85,17 @@ def pool_of(route: Route) -> str:
     return subscription_of(route)
 
 
+def effort_value(route: Route, level: str) -> str:
+    """The provider's value for `level`. Catalogs written before the xhigh level have none for it: they use xhigh
+    where max's value is xhigh (the route tops out there), otherwise high's value."""
+    v = route.effort_values
+    if level == "xhigh" and level not in v:
+        return "xhigh" if v["max"] == "xhigh" else v["high"]
+    return v[level]
+
+
 def options_for(route: Route, level: str) -> Dict[str, Any]:
     opts = dict(route.fixed_options)
     if route.effort_option:
-        opts[route.effort_option] = route.effort_values[level]
+        opts[route.effort_option] = effort_value(route, level)
     return opts

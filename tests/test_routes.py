@@ -3,7 +3,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from mrouter.routes import LEVELS, load_routes, pool_of, save_routes, subscription_of, options_for
+from mrouter.aa import EFFORTS
+from mrouter.routes import LEVELS, Route, load_routes, pool_of, save_routes, subscription_of, options_for
 
 ROUTES_JSON = Path(__file__).resolve().parent / "fixtures" / "routes.json"
 EXAMPLE_JSON = Path(__file__).resolve().parent.parent / "routes.example.json"
@@ -85,6 +86,28 @@ class RoutesTest(unittest.TestCase):
         self.assertEqual(options_for(_route("claudeAgent", "claude-opus-5-5"), "max"),
                          {"effort": "max", "fastMode": False})
         self.assertEqual(options_for(_route("opencode", "opencode-go/mimo-v2.6-pro"), "high"), {})
+        self.assertEqual(options_for(_route("claudeAgent", "claude-opus-5-5"), "xhigh"),
+                         {"effort": "xhigh", "fastMode": False})
+        self.assertEqual(options_for(_route("antigravity", "gemini-4-neon"), "xhigh"), {"thought_level": "xhigh"})
+        self.assertEqual(options_for(_route("opencode", "opencode-go/glm-5.4"), "xhigh"), {"variant": "high"})
+
+    def test_levels_are_aa_effort_names(self):
+        self.assertEqual(LEVELS, ("low", "medium", "high", "xhigh", "max"))
+        self.assertEqual(LEVELS, EFFORTS)
+
+    def test_catalogs_without_xhigh_still_load(self):
+        # routes.json files written before the xhigh level: xhigh where max's value is xhigh, otherwise high's
+        # value, and the file is saved back unchanged.
+        old = {"low": "low", "medium": "medium", "high": "high", "max": "max"}
+        r = Route("claudeAgent", "m", "effort", dict(old), "max", {}, "ok", None)
+        self.assertEqual(options_for(r, "xhigh"), {"effort": "high"})
+        self.assertEqual(options_for(r, "max"), {"effort": "max"})
+        r = Route("antigravity", "gemini-4-neon", "thought_level", dict(old, max="xhigh"), "high", {}, "ok", None)
+        self.assertEqual(options_for(r, "xhigh"), {"thought_level": "xhigh"})
+        self.assertNotIn("xhigh", r.effort_values)
+        budgets = {"low": "1024", "medium": "4096", "high": "16384", "max": "65536"}
+        r = Route("antigravity", "m", "thinking_budget", budgets, "max", {}, "ok", None)
+        self.assertEqual(options_for(r, "xhigh"), {"thinking_budget": "16384"})  # never the max budget
 
     def test_catalog_contents(self):
         by = {m.key: m for m in _all().models}
