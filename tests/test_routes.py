@@ -96,8 +96,8 @@ class RoutesTest(unittest.TestCase):
         self.assertEqual(LEVELS, EFFORTS)
 
     def test_catalogs_without_xhigh_still_load(self):
-        # routes.json files written before the xhigh level: max's value when the route tops out below max,
-        # otherwise high's, and the file is saved back unchanged.
+        # routes.json files written before the xhigh level: xhigh where max's value is xhigh, otherwise high's
+        # value, and the file is saved back unchanged.
         old = {"low": "low", "medium": "medium", "high": "high", "max": "max"}
         r = Route("claudeAgent", "m", "effort", dict(old), "max", {}, "ok", None)
         self.assertEqual(options_for(r, "xhigh"), {"effort": "high"})
@@ -105,6 +105,9 @@ class RoutesTest(unittest.TestCase):
         r = Route("antigravity", "gemini-4-neon", "thought_level", dict(old, max="xhigh"), "high", {}, "ok", None)
         self.assertEqual(options_for(r, "xhigh"), {"thought_level": "xhigh"})
         self.assertNotIn("xhigh", r.effort_values)
+        budgets = {"low": "1024", "medium": "4096", "high": "16384", "max": "65536"}
+        r = Route("antigravity", "m", "thinking_budget", budgets, "max", {}, "ok", None)
+        self.assertEqual(options_for(r, "xhigh"), {"thinking_budget": "16384"})  # never the max budget
 
     def test_catalog_contents(self):
         by = {m.key: m for m in _all().models}

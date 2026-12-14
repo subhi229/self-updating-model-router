@@ -80,7 +80,7 @@ Artificial Analysis scores most models at several effort levels, and a model's s
 - **Cheapest effort that qualifies.** A model runs at the effort with the lowest cost per task that keeps it in the difficulty's band: quick work at low or medium, routine and hard work at medium or high. The band is measured at the difficulty's own effort (at the other one when Artificial Analysis scored no candidate there). That is usually the lowest qualifying effort. Where a lower effort costs more per task, the cheaper higher one wins. Models that qualify at neither are left out.
 - **Low is for quick work only.** At low effort a model often needs retries and follow-ups that cost more than it saved.
 - **Critical runs at xhigh** and takes the best score there.
-- **The top effort counts what the provider is sent.** Where a provider has no setting for a level and the route maps it to a higher one (high to xhigh, say), the pick runs a level lower, or skips the route.
+- **The range counts what the provider is sent.** Where a provider has no setting for a level and the route maps it to another one (high to xhigh, or medium to low), the pick uses the range's other level, or skips the route. A route that tops out below critical's xhigh still runs critical work at its best.
 - **Max is never picked by itself.** It typically costs far more than xhigh for a few points at most. Ask for it by naming the model: `pick.py --type coding --difficulty critical --model opus-5.5 --effort max`.
 - **Skipped efforts.** Where Artificial Analysis didn't score an effort, a model is scored there with its next lower effort's score and its next higher effort's cost. With no lower effort scored, it is left out at that effort.
 - **Models scored at only one effort** use that score at every effort and run at the difficulty's own effort: low, medium, high or xhigh. That row is often their highest effort, so they can look stronger at lower efforts than they are.
@@ -348,7 +348,7 @@ git -C ~/.agents/skills/model-router pull
 
 Your `routes.json` and data are left alone. To pick up models newly added to `routes.example.json`, copy their entries into your `routes.json`, or rerun `setup_router.py init --force` and ping again.
 
-A `routes.json` from before the xhigh effort level still works, but most of its routes run critical work at their `high` value (routes that stop below max use their top value), and `setup_router.py check` notes how many. Say "refresh the router" to have your agent add the values, or copy each route's `effort_values` from `routes.example.json`. Where a route's max value was `xhigh`, also set its `max_level` to `xhigh`.
+A `routes.json` from before the xhigh effort level still works, but most of its routes run critical work at their `high` value (routes whose max value is `xhigh` send `xhigh`), and `setup_router.py check` notes how many. Say "refresh the router" to have your agent add the values, or copy each route's `effort_values` from `routes.example.json`. Where a route's max value was `xhigh`, also set its `max_level` to `xhigh`.
 
 ## Development
 

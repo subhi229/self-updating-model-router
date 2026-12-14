@@ -86,11 +86,11 @@ def pool_of(route: Route) -> str:
 
 
 def effort_value(route: Route, level: str) -> str:
-    """The provider's value for `level`. Catalogs written before the xhigh level have none for it: they use max's
-    value when the route tops out below max, otherwise high's."""
+    """The provider's value for `level`. Catalogs written before the xhigh level have none for it: they use xhigh
+    where max's value is xhigh (the route tops out there), otherwise high's value."""
     v = route.effort_values
     if level == "xhigh" and level not in v:
-        return v["max"] if v["max"] != "max" else v["high"]
+        return "xhigh" if v["max"] == "xhigh" else v["high"]
     return v[level]
 
 

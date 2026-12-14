@@ -157,7 +157,17 @@ def eligible(task: TaskType, difficulty: str, routes: Routes, aa_by_key: Dict[st
         aa = aa_by_key.get(m.key)
         if aa is None:
             continue
+        efforts = {}
+        for effort, row in efforts_by_key.get(m.key, {}).items():
+            s, src = task_score(row, task, elo)
+            if s is not None:
+                efforts[effort] = Scored(s, src, row.cost_per_task, row.intelligence, effort)
+        efforts = efforts if len(efforts) >= 2 else {}
         score, source = task_score(aa, task, elo)
+        cost = aa.cost_per_task
+        if score is None and efforts:  # the best row has no score for this task, but its effort rows do
+            best = max(efforts.values(), key=lambda s: s.score)
+            score, source, cost = best.score, best.source, best.cost
         if (score is None
                 or (m.premium and difficulty != "critical")
                 or (m.scarce and difficulty not in ("hard", "critical"))
@@ -165,20 +175,15 @@ def eligible(task: TaskType, difficulty: str, routes: Routes, aa_by_key: Dict[st
                 or m.context_tokens < min_context
                 or not ok_routes(m, env, exclude_subscriptions)):
             continue
-        efforts = {}
-        for effort, row in efforts_by_key.get(m.key, {}).items():
-            s, src = task_score(row, task, elo)
-            if s is not None:
-                efforts[effort] = Scored(s, src, row.cost_per_task, row.intelligence, effort)
-        out.append(Candidate(m, aa, score, source, aa.cost_per_task, efforts if len(efforts) >= 2 else {}))
+        out.append(Candidate(m, aa, score, source, cost, efforts))
     return out
 
 
 def _aa_effort(route: Route, level: str) -> str:
-    """The AA effort `route` runs at for `level`: the value it sends, or `level` when that value is no effort name
-    (a thinking budget, say)."""
+    """The AA effort `route` runs at for `level`: the value it sends, or, when that value is no effort name (a
+    thinking budget, say), the lowest level that sends the same value."""
     value = effort_value(route, level)
-    return value if value in EFFORTS else level
+    return value if value in EFFORTS else next(lvl for lvl in LEVELS if effort_value(route, lvl) == value)
 
 
 def _score_at(c: Candidate, route: Route, level: str) -> Optional[Scored]:
@@ -204,18 +209,25 @@ def _range(difficulty: str) -> List[str]:
     return list(LEVELS[LEVELS.index(lo):LEVELS.index(hi) + 1])
 
 
-def _sends_too_much(route: Route, level: str, difficulty: str) -> bool:
-    """Whether `route` sends more than the difficulty's top effort at `level`, as a provider that has no high
-    setting does when it maps high to its xhigh."""
-    sent = effort_value(route, level) if route.effort_option else ""
-    return sent in EFFORTS and EFFORTS.index(sent) > EFFORTS.index(EFFORT_RANGE[difficulty][1])
+def _route_levels(route: Route, difficulty: str) -> List[str]:
+    """The difficulty's levels whose value on `route` stays within its range. A provider with no high setting may
+    map high to its xhigh, one with no medium setting medium to its low. A route that can't reach the range's
+    bottom (one that tops out at high, at critical) keeps its levels: it sends its best."""
+    lo, hi = (EFFORTS.index(e) for e in EFFORT_RANGE[difficulty])
+
+    def sent(lvl: str) -> Optional[int]:
+        v = effort_value(route, lvl) if route.effort_option else ""
+        return EFFORTS.index(v) if v in EFFORTS else None
+
+    ok = [lvl for lvl in _range(difficulty) if sent(lvl) is None or sent(lvl) <= hi]
+    return [lvl for lvl in ok if sent(lvl) is None or sent(lvl) >= lo] or ok
 
 
 def _levels(c: Candidate, route: Route, difficulty: str, fixed: bool = False) -> List[str]:
-    """Levels an automatic pick may run `c` at on `route`, never sending more than the difficulty's top effort.
-    With per-effort scores, unless `fixed` (councils): the whole range. Otherwise the difficulty's own level, or the
-    range's other level when the route would send too much at it."""
-    ok = [lvl for lvl in _range(difficulty) if not _sends_too_much(route, lvl, difficulty)]
+    """Levels an automatic pick may run `c` at on `route` (`_route_levels`). With per-effort scores, unless `fixed`
+    (councils): all of them. Otherwise the difficulty's own level, or the range's other level when the route can't
+    send the own one."""
+    ok = _route_levels(route, difficulty)
     if c.efforts and route.effort_option and not fixed:
         return ok
     own = EFFORT_FOR[difficulty]
@@ -233,7 +245,7 @@ def _band_top(difficulty: str, candidates: List[Candidate], env: str,
     own = EFFORT_FOR[difficulty]
     for level in [own] + [x for x in _range(difficulty) if x != own]:
         top = max((s.score for c in candidates for r in ok_routes(c.model, env, exclude_subscriptions)
-                   if not _sends_too_much(r, level, difficulty) for s in [_score_at(c, r, level)] if s is not None),
+                   if level in _route_levels(r, difficulty) for s in [_score_at(c, r, level)] if s is not None),
                   default=None)
         if top is not None:
             return top

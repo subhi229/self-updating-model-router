@@ -502,6 +502,33 @@ class EffortTests(unittest.TestCase):
         picks, _, _ = self.choose("hard", {"Gemini Neon": NEON}, {})
         self.assertEqual((picks[0].options, picks[0].score), ({"thought_level": "16384"}, 59.0))
         self.assertIn("(overall, at high)", picks[0].reason)
+        # Critical sends the same budget as high, so it gets high's score, not xhigh's.
+        picks, _, _ = self.choose("critical", {"Gemini Neon": NEON}, {})
+        self.assertEqual((picks[0].level, picks[0].options, picks[0].score), ("xhigh", {"thought_level": "16384"}, 59.0))
+
+    def test_routine_and_hard_never_send_low_where_the_route_offers_more(self):
+        # A provider with no medium setting: the catalog maps medium to its low. Routine and hard send high instead.
+        for r in self.routes.models[2].routes:
+            r.effort_values.update(medium="low")
+        sol = dict(low=(59.0, 0.1), high=(60.0, 0.5))
+        for difficulty in ("routine", "hard"):
+            picks, _, _ = self.choose(difficulty, {"GPT Sol": sol}, {})
+            self.assertEqual((picks[0].level, picks[0].options), ("high", {"reasoningEffort": "high"}), difficulty)
+
+    def test_effort_rows_count_whatever_order_aa_lists_them_in(self):
+        legal = TASK_TYPES["legal"]
+
+        def row(e, v):
+            return AAModel(id=f"sol-{e}", slug="sol", name=f"GPT Sol ({e.title()})", base_name="gpt sol", creator="c",
+                           intelligence=None, capabilities={} if v is None else {"legal": v}, benchmarks={},
+                           cost_per_task=1.0, cost_estimated=False, price_in=None, price_out=None)
+
+        for aa_rows in ([row("low", None), row("medium", 75.0), row("high", 80.0)],
+                        [row("high", 80.0), row("medium", 75.0), row("low", None)]):
+            cands = eligible(legal, "hard", self.routes, match_aa(self.routes, aa_rows), "t3",
+                             efforts_by_key=match_efforts(self.routes, aa_rows))
+            picks, _, _ = choose(legal, "hard", cands, {}, NOW, "t3")
+            self.assertEqual((keys(picks), picks[0].level, picks[0].score), (["sol"], "high", 80.0))
 
     def test_next_level_is_the_next_effort_that_changes_what_is_sent(self):
         r = self.routes
