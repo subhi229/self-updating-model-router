@@ -441,10 +441,13 @@ class EffortTests(unittest.TestCase):
         self.assertEqual(warnings, [])
 
     def test_missing_effort_row_scores_at_the_next_lower_effort(self):
-        # AA ran Sol only at low and max. Routine runs it at medium, scored as low (conservative) and costed as max.
-        picks, _, _ = self.choose("routine", {"GPT Sol": dict(low=(50.0, 0.1), max=(60.0, 0.9))}, {})
-        self.assertEqual((picks[0].level, picks[0].score), ("medium", 50.0))
-        self.assertIn("score 50 (overall, low's score: no AA row at medium)", picks[0].reason)
+        # AA ran Sol only at low and max. Routine runs it at medium, scored as low (conservative) and costed as max,
+        # so Neon (0.5 a task) comes first.
+        picks, alts, _ = self.choose("routine", {"GPT Sol": dict(low=(50.0, 0.1), max=(60.0, 0.9)),
+                                                 "Gemini Neon": dict(medium=(52.0, 0.5), high=(53.0, 0.6))}, {})
+        self.assertEqual((keys(picks), keys(alts)), (["neon"], ["sol"]))
+        self.assertEqual((alts[0].level, alts[0].score), ("medium", 50.0))
+        self.assertIn("score 50 (overall, low's score: no AA row at medium)", alts[0].reason)
 
     def test_council_scores_a_missing_effort_from_the_next_lower_one(self):
         neon = {k: v for k, v in NEON.items() if k != "high"}
@@ -463,7 +466,7 @@ class EffortTests(unittest.TestCase):
         u = usage(opencode_go=0.1, codex=0.5)
         for difficulty in ("routine", "hard", "critical"):
             picks, alts, _ = self.choose(difficulty, {"Kimi Pro": dict(max=(61.0, 0.3)), "GPT Sol": SOL}, u)
-            self.assertNotIn("kimi", keys(picks) + keys(alts), difficulty)
+            self.assertEqual((keys(picks), keys(alts)), (["sol"], []), difficulty)
         self.assertEqual(named_pick(self.routes, "kimi", "hard", "t3", {}, NOW).options, {"variant": "max"})
 
     def test_the_ceiling_applies_to_what_the_route_sends(self):
