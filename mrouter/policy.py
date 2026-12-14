@@ -240,21 +240,21 @@ def _cost(s: Scored) -> float:
 
 def _band_top(difficulty: str, candidates: List[Candidate], env: str,
               exclude_subscriptions: Sequence[str]) -> Optional[float]:
-    """The best score at the difficulty's own effort, each route measured where it would run it but never above
-    that effort (a route that would send too much counts a level lower; one that can't send it doesn't count); at
-    the range's other effort when AA scored no candidate there. A model AA scored at one effort counts with that
-    row."""
-    own = EFFORT_FOR[difficulty]
+    """The best score at the difficulty's own effort. A model AA scored per effort is measured by what each route
+    sends, never above that effort: a provider that maps medium up to its high doesn't count at routine, one that
+    maps high up to its xhigh counts at medium for hard. A model AA scored at one effort counts with that row.
+    When AA scored no candidate at the own effort: any level the range allows."""
+    own = LEVELS.index(EFFORT_FOR[difficulty])
 
     def top(levels: Callable[[Candidate, Route], List[str]]) -> Optional[float]:
         return max((s.score for c in candidates for r in ok_routes(c.model, env, exclude_subscriptions)
                     for lvl in levels(c, r) for s in [_score_at(c, r, lvl)] if s is not None), default=None)
 
-    at_most_own = LEVELS[:LEVELS.index(own) + 1]
-    first = top(lambda c, r: [x for x in _levels(c, r, difficulty, fixed=True) if x in at_most_own])
-    if first is not None:
-        return first
-    return top(lambda c, r: [x for x in _route_levels(r, difficulty) if x != own])
+    def runs_at_most_own(c: Candidate, r: Route, lvl: str) -> bool:
+        return LEVELS.index(_aa_effort(r, lvl) if c.efforts and r.effort_option else lvl) <= own
+
+    first = top(lambda c, r: [x for x in _levels(c, r, difficulty, fixed=True) if runs_at_most_own(c, r, x)])
+    return first if first is not None else top(lambda c, r: _route_levels(r, difficulty))
 
 
 def _passes(difficulty: str, s: Scored, top: Optional[float]) -> bool:

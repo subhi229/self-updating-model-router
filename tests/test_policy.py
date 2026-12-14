@@ -528,6 +528,13 @@ class EffortTests(unittest.TestCase):
                                               "Gemini Neon": dict(medium=(62.0, 0.5), high=(66.0, 0.8))},
                                   usage(antigravity_gemini=0.1, codex=0.5))
         self.assertEqual((keys(picks), picks[0].level), (["neon"], "medium"))
+        # A provider with no medium that maps it up to high: Sol's medium is really high (70), so it doesn't count.
+        for r in self.routes.models[2].routes:
+            r.effort_values.update(medium="high")
+        picks, _, _ = self.choose("routine", {"GPT Sol": dict(medium=(60.0, 0.2), high=(70.0, 0.3)),
+                                              "Gemini Neon": dict(medium=(62.0, 0.5), high=(64.0, 0.8))},
+                                  usage(antigravity_gemini=0.1, codex=0.5))
+        self.assertEqual((keys(picks), picks[0].level), (["neon"], "medium"))
 
     def test_budget_routes_keep_to_the_range_too(self):
         # Low and medium send the same budget, so medium is really low: routine and hard send high's budget.
