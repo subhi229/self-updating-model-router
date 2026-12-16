@@ -2,7 +2,9 @@
 
 How `usage.py` reads each subscription's live usage. A subscription it can't read is reported as `unknown` and treated as neutral (pace 1.0), so routing still works, just without balancing that subscription.
 
-Each reader has a 5 second timeout, and the results are cached for 15 minutes in `data/usage.json`.
+Each reader has a 5 second timeout, and the results are cached for 15 minutes in `data/usage.json`. A pool with `max_age_s` in `routes.json`'s `pools` block is read again, with the rest of its subscription, once its own reading is older than that; the other pools keep their cached readings.
+
+A route's own `pool` (a second account) has no reader: it is reported as `unknown` with the detail `no usage reader`, and cached like the others.
 
 | Subscription | Readable | Source | Network |
 |---|---|---|---|
@@ -20,6 +22,7 @@ Each reader has a 5 second timeout, and the results are cached for 15 minutes in
 2. Takes `claudeAiOauth.accessToken` from that JSON. If `claudeAiOauth.expiresAt` has passed, the reader reports `unknown`; it never refreshes the token.
 3. Calls `GET https://api.anthropic.com/api/oauth/usage` with `Authorization: Bearer <token>` and `anthropic-beta: oauth-2025-04-20`.
 4. Uses `five_hour` (a 5 hour session window) and `seven_day` (a weekly window). Each holds `utilization` (0–100) and `resets_at`, and is `null` while inactive.
+5. Also reads per-model caps from `limits`: each entry with a `scope_key` and `group` `weekly` (Fable's weekly cap: `kind` `weekly_scoped`, `scope_key` `fable`). `percent_precise` (else `percent`) is the share of that model's own cap, not of the plan. These count only for Claude routes whose model id contains the scope key, so the cap moves Fable's picks and leaves Opus and the others on the plan's figure. An entry it can't read is skipped without affecting the plan's reading.
 
 This endpoint is undocumented and may change. If it fails, Claude counts as neutral.
 

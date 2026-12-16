@@ -30,6 +30,9 @@ class Route:
     status: str
     checked: Optional[str]
     note: str = ""
+    # The usage pool this route draws from, when it isn't the provider's own: a second account, reached through
+    # its own T3 provider instance. No reader knows such a pool, so its usage counts as unknown.
+    pool: str = ""
 
 
 @dataclass
@@ -49,6 +52,9 @@ class ModelEntry:
 class Routes:
     models: List[ModelEntry]
     never_route: List[Dict[str, str]]
+    # Per-pool settings: `near_limit` (the share of a window that counts as near the limit, default 0.9) and
+    # `max_age_s` (how old a cached usage reading may be, default 15 minutes).
+    pools: Dict[str, Dict[str, float]] = field(default_factory=dict)
 
 
 def load_routes(path: Path) -> Routes:
@@ -58,15 +64,22 @@ def load_routes(path: Path) -> Routes:
         m = dict(m)
         m["routes"] = [Route(**r) for r in m["routes"]]
         models.append(ModelEntry(**m))
-    return Routes(models=models, never_route=data["never_route"])
+    return Routes(models=models, never_route=data["never_route"], pools=data.get("pools", {}))
 
 
 def save_routes(routes: Routes, path: Path) -> None:
-    Path(path).write_text(json.dumps(asdict(routes), indent=2, ensure_ascii=False) + "\n")
+    data = asdict(routes)
+    if not data["pools"]:
+        del data["pools"]
+    for m in data["models"]:
+        for r in m["routes"]:
+            if not r["pool"]:
+                del r["pool"]
+    Path(path).write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 def subscription_of(route: Route) -> str:
-    return _SUBSCRIPTIONS[route.provider]
+    return route.pool or _SUBSCRIPTIONS[route.provider]
 
 
 def routed_subscriptions(routes: Routes) -> set:
@@ -79,7 +92,10 @@ ANTIGRAVITY_POOLS = ("antigravity-gemini", "antigravity-claude-gpt")
 
 
 def pool_of(route: Route) -> str:
-    """The usage pool a route draws from: its subscription, or the Antigravity pool for its model family."""
+    """The usage pool a route draws from: its own pool, its subscription, or the Antigravity pool for its model
+    family."""
+    if route.pool:
+        return route.pool
     if route.provider == "antigravity":
         return ANTIGRAVITY_POOLS[0] if route.model.startswith("gemini") else ANTIGRAVITY_POOLS[1]
     return subscription_of(route)

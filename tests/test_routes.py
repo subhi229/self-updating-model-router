@@ -80,6 +80,31 @@ class RoutesTest(unittest.TestCase):
         for prov, model, pool in cases:
             self.assertEqual(pool_of(_route(prov, model)), pool, (prov, model))
 
+    def test_a_route_can_draw_from_its_own_pool(self):
+        # A second account on a provider: a T3 provider instance id, with its own usage pool.
+        r = Route("codex_1a2b", "gpt-6.2-sol", "reasoningEffort", {}, "max", {}, "ok", None, pool="codex-personal")
+        self.assertEqual((subscription_of(r), pool_of(r)), ("codex-personal", "codex-personal"))
+        self.assertEqual(_route("codex", "gpt-6.2-sol").pool, "")  # catalogs without the field still load
+
+    def test_pool_settings_round_trip_and_empty_fields_stay_out(self):
+        data = json.loads(ROUTES_JSON.read_text())
+        data["pools"] = {"antigravity-claude-gpt": {"near_limit": 0.6, "max_age_s": 60}}
+        data["models"][0]["routes"][0]["pool"] = "claude-team"
+        with tempfile.TemporaryDirectory() as d:
+            src, out = Path(d) / "in.json", Path(d) / "out.json"
+            src.write_text(json.dumps(data))
+            routes = load_routes(src)
+            self.assertEqual(routes.pools, {"antigravity-claude-gpt": {"near_limit": 0.6, "max_age_s": 60}})
+            save_routes(routes, out)
+            self.assertEqual(json.loads(out.read_text()), data)
+            # Without settings or route pools, nothing new is written (test_round_trip covers the file itself).
+            routes.pools = {}
+            routes.models[0].routes[0].pool = ""
+            save_routes(routes, out)
+            saved = json.loads(out.read_text())
+            self.assertNotIn("pools", saved)
+            self.assertFalse(any("pool" in r for m in saved["models"] for r in m["routes"]))
+
     def test_options_for(self):
         self.assertEqual(options_for(_route("antigravity", "claude-opus-5-5"), "max"),
                          {"thought_level": "high"})

@@ -98,6 +98,19 @@ class SetupCliTest(unittest.TestCase):
         self.assertEqual(out["notes"], ["%d routes have no xhigh effort value, so they send their high value at "
                                         "xhigh: refresh the router to add them (README, Updating)" % n])
 
+    def test_check_notes_pool_settings_that_match_no_pool(self):
+        self.run_setup("init", "--providers", "claudeAgent", "codex")
+        data = self.routes()
+        data["pools"] = {"antigravity-claude": {"near_limit": 0.6}, "claude": {"max_age_s": 60},
+                         "codex-personal": {"near_limit": 0.5}}
+        codex = next(m for m in data["models"] if any(r["provider"] == "codex" for r in m["routes"]))
+        codex["routes"].append(dict(codex["routes"][0], provider="codex_1a2b", pool="codex-personal"))
+        (self.root / "routes.json").write_text(json.dumps(data))
+        out = json.loads(self.run_setup("check", "--json").stdout)
+        self.assertEqual(out["notes"], ["routes.json pools: no pool named antigravity-claude (pools: claude, codex, "
+                                        "cursor, opencode-go, antigravity-gemini, antigravity-claude-gpt, "
+                                        "codex-personal)"])
+
     def test_check_with_key_file(self):
         key = self.root / "config" / "model-router" / "aa-api-key"
         key.parent.mkdir(parents=True)

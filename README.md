@@ -106,13 +106,18 @@ The Pro columns apply once you run `python3 refresh.py --tier pro` with a Pro ke
 
 For each subscription the router computes a **pace**: the fraction of the quota used, divided by the fraction of the window that has passed. A pace of 1.0 is on track, 0.5 is under-used and 2.0 is burning too fast. Among models of similar quality, it picks the one on the lowest-paced subscription. A subscription at 90% or more of any window is skipped while others can take the work.
 
+Some plans also cap a single model. Claude's usage includes a weekly cap for Fable alone, a share of the plan's allowance, so Fable can run out while the plan still has room. The router counts that cap for Fable's Claude routes only: when it nears 90%, ranked picks move to the next model and a pick that names Fable warns. Other Claude models keep using the plan.
+
+A small pool can run dry mid-task before it reaches 90%. Set its own threshold, and how old its cached reading may be, in `routes.json` ([Your catalog](#your-catalog-routesjson)).
+
 | Subscription | Usage readable | How |
 |---|---|---|
-| Claude | yes | your Claude Code login (Keychain on macOS, `~/.claude/.credentials.json` elsewhere) |
+| Claude | yes, with any per-model cap (Fable's) | your Claude Code login (Keychain on macOS, `~/.claude/.credentials.json` elsewhere) |
 | Codex | yes | local Codex session logs, no network |
 | OpenCode Go | with an API key | OpenCode's usage endpoint |
 | Antigravity | yes, as two pools | T3 Code's Antigravity sign-in. Gemini models and Claude/GPT models have separate quotas, so they are balanced separately as `antigravity-gemini` and `antigravity-claude-gpt` |
 | Cursor | not yet | counted as neutral (pace 1.0) |
+| A second account | no | its own pool, counted as neutral (pace 1.0); see [Your catalog](#your-catalog-routesjson) |
 
 Details and how to add a reader: [docs/usage-sources.md](docs/usage-sources.md).
 
@@ -269,7 +274,7 @@ antigravity-claude-gpt ok       pace 0.10  5h 0% (resets 2026-12-10)  weekly 5% 
 | `--effort LEVEL` | with `--model`: run at `low`, `medium`, `high`, `xhigh` or `max` instead of the difficulty's effort |
 | `--vision` | must see images |
 | `--min-context TOKENS` | needs a large context window |
-| `--exclude-subscription S` | skip `claude`, `codex`, `cursor`, `opencode-go`, `antigravity` (both pools), `antigravity-gemini` or `antigravity-claude-gpt` |
+| `--exclude-subscription S` | skip `claude`, `codex`, `cursor`, `opencode-go`, `antigravity` (both pools), `antigravity-gemini`, `antigravity-claude-gpt`, or a pool a route names in `routes.json` |
 | `--json` | machine-readable output |
 | `--no-auto-refresh` | never fetch scores during this pick (or set `MODEL_ROUTER_NO_AUTO_REFRESH=1`) |
 
@@ -288,7 +293,7 @@ Exit codes:
 | Script | Does |
 |---|---|
 | `refresh.py` | Fetches rankings and writes `data/`, `scorecard.md` and `changelog.md`. `--input FILE` re-scores saved data without an API request; `--tier pro` uses a Pro key's benchmarks. |
-| `usage.py` | Prints the pace of each subscription. `--refresh` skips the 15-minute cache. |
+| `usage.py` | Prints the pace of each subscription, and of any per-model cap on its own line (`claude (fable)`). `--refresh` skips the 15-minute cache. |
 | `setup_router.py` | `check`, `init`, `list` and `mark`; see Setup. |
 
 ## Your catalog: `routes.json`
@@ -323,6 +328,14 @@ Exit codes:
 - **`effort_values`** maps the router's effort levels to the values the provider accepts. A provider without xhigh maps it to its high value. A route that tops out below max maps max to its top value and sets `max_level` to that level.
 - **`routes`** lists every way to reach the model, such as Claude through Claude Code or through Antigravity. The router chooses between them by usage.
 - **`status`** is set by pinging. Only `ok` routes are used.
+- **`pool`** (optional) gives a route its own usage pool. Use it for a second account on a provider, reached through its own T3 provider instance: set `provider` to the instance id and `pool` to a name such as `codex-personal`. The router balances that pool separately from the provider's own. It has no usage reader, so it counts as neutral; `--exclude-subscription` takes its name.
+- **`pools`** (optional, at the top level) sets per-pool limits. `near_limit` is the share of a window that counts as near the limit (default 0.9). `max_age_s` is how old a cached usage reading may be before a pick reads that pool again (default 900). For a pool that one job can drain:
+
+  ```json
+  "pools": {"antigravity-claude-gpt": {"near_limit": 0.6, "max_age_s": 60}}
+  ```
+
+  `setup_router.py check` notes a name here that matches no pool.
 - To **add a model**, copy an entry, change its fields, then run "refresh the router". Each refresh ranks newly released models from your vendors in `scorecard.md` on the same scale as your catalog, marked "not in routes.json", and lists them with their best overall score in `changelog.md`. Picks can't use a model until it has an entry.
 
 ## Privacy and network calls

@@ -228,6 +228,40 @@ class PickCliTest(unittest.TestCase):
         for p in out["picks"] + out["alternates"]:
             self.assertNotEqual(p["subscription"], "antigravity-gemini")
 
+    def edit_routes(self, change):
+        path = self.root / "routes.json"
+        data = json.loads(path.read_text())
+        change(data)
+        path.write_text(json.dumps(data))
+
+    def test_pool_settings_from_routes_json(self):
+        named = ("--type", "coding", "--difficulty", "hard", "--model", "antigravity:claude-opus-5-5", "--json")
+        out = json.loads(self.run_pick(*named).stdout)
+        self.assertFalse(out["picks"][0]["near_limit"])  # 30% used: clear of the usual 90%
+        self.edit_routes(lambda d: d.update(pools={"antigravity-claude-gpt": {"near_limit": 0.25}}))
+        out = json.loads(self.run_pick(*named).stdout)
+        self.assertTrue(out["picks"][0]["near_limit"])
+        self.assertIn("Claude Opus 5.5 is near its usage limit on antigravity-claude-gpt", out["warnings"])
+
+    def test_a_second_accounts_pool(self):
+        def add_instance(d):
+            sol = next(m for m in d["models"] if any(r["provider"] == "codex" for r in m["routes"]))
+            r = dict(next(r for r in sol["routes"] if r["provider"] == "codex"), provider="codex_1a2b",
+                     pool="codex-personal")
+            sol["routes"].append(r)
+        self.edit_routes(add_instance)
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--json")
+        unknown = [w for w in json.loads(r.stdout)["warnings"] if w.startswith("usage unknown for")]
+        self.assertIn("codex-personal", unknown[0])
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--count", "4",
+                          "--exclude-subscription", "codex-personal", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertNotIn("codex-personal", {p["subscription"] for p in out["picks"] + out["alternates"]})
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--exclude-subscription", "codex-work")
+        self.assertEqual(r.returncode, 2)
+        self.assertIn("codex-personal", r.stderr)  # the error lists the names that work
+
     def test_env_claude_code(self):
         r = self.run_pick("--type", "coding", "--difficulty", "hard", "--env", "claude-code",
                           "--count", "2", "--json")

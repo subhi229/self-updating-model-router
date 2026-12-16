@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT))
 
 from mrouter.aa import find_api_key  # noqa: E402
 from mrouter.routes import effort_value, load_routes, options_for, save_routes  # noqa: E402
+from mrouter.usage_sources import POOLS  # noqa: E402
 
 PROVIDERS = ("claudeAgent", "codex", "cursor", "opencode", "antigravity")
 STATUSES = ("ok", "failed", "blocked", "unchecked")
@@ -91,7 +92,8 @@ def cmd_check(root: Path, as_json: bool) -> int:
         todo.append("get a free Artificial Analysis API key and store it (README, Setup step 1)")
     if (root / "routes.json").exists():
         counts, no_xhigh = {}, 0
-        for m in load_routes(root / "routes.json").models:
+        catalog = load_routes(root / "routes.json")
+        for m in catalog.models:
             for r in m.routes:
                 counts[r.status] = counts.get(r.status, 0) + 1
                 # Catalogs from before the xhigh level: these send high's value at xhigh (effort_value).
@@ -103,6 +105,10 @@ def cmd_check(root: Path, as_json: bool) -> int:
         if no_xhigh:
             notes.append("%d routes have no xhigh effort value, so they send their high value at xhigh: refresh "
                          "the router to add them (README, Updating)" % no_xhigh)
+        pools = list(POOLS) + sorted({r.pool for m in catalog.models for r in m.routes if r.pool} - set(POOLS))
+        for name in catalog.pools:
+            if name not in pools:  # a misspelt pool's settings would do nothing
+                notes.append("routes.json pools: no pool named %s (pools: %s)" % (name, ", ".join(pools)))
     else:
         report["routes"] = "missing"
         todo.append("create routes.json: setup_router.py init [--providers ...]")

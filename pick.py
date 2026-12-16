@@ -22,7 +22,8 @@ from mrouter.policy import (DIFFICULTIES, ENVS, choose, council, council_difficu
                             match_aa, match_efforts, named_pick, ok_routes)
 from mrouter.routes import LEVELS, load_routes, pool_of, routed_subscriptions  # noqa: E402
 from mrouter.scoring import TASK_TYPES  # noqa: E402
-from mrouter.usage_sources import POOLS, POOLS_OF, SUBSCRIPTIONS, _from_dict, cached_usage  # noqa: E402
+from mrouter.usage_sources import (POOLS, POOLS_OF, SUBSCRIPTIONS, _from_dict, cached_usage,  # noqa: E402
+                                   max_ages, with_pool_settings)
 
 STALE_DAYS = 14
 AUTO_REFRESH_DAYS = 7  # older saved scores are re-fetched before picking (4 AA requests)
@@ -41,14 +42,16 @@ def fail(code, msg):
     finish(code)
 
 
-def load_usage(root, now_arg, only):
+def load_usage(root, now_arg, only, pool_settings):
     path = root / "data" / "usage.json"
     if now_arg is None:
-        return cached_usage(path, time.time(), only=only)
-    try:  # tests: use the cache as-is, never refresh
-        return {k: _from_dict(v) for k, v in json.loads(path.read_text())["usage"].items()}
-    except Exception:
-        return {}
+        usage = cached_usage(path, time.time(), only=only, max_age_by_pool=max_ages(pool_settings))
+    else:
+        try:  # tests: use the cache as-is, never refresh
+            usage = {k: _from_dict(v) for k, v in json.loads(path.read_text())["usage"].items()}
+        except Exception:
+            usage = {}
+    return with_pool_settings(usage, pool_settings)
 
 
 def data_age_days(raw, now):
@@ -105,8 +108,8 @@ def main():
     ap.add_argument("--env", choices=ENVS, default="t3")
     ap.add_argument("--vision", action="store_true")
     ap.add_argument("--min-context", type=int, default=0)
-    ap.add_argument("--exclude-subscription", action="append", default=[],
-                    choices=SUBSCRIPTIONS + tuple(p for ps in POOLS_OF.values() for p in ps))
+    # checked against routes.json once it is loaded: a second account's pool is named there
+    ap.add_argument("--exclude-subscription", action="append", default=[])
     ap.add_argument("--json", action="store_true")
     ap.add_argument("--root", type=Path, default=ROOT)
     ap.add_argument("--now", type=float)  # tests: fixed clock, no usage refresh, no auto-refresh
@@ -130,7 +133,13 @@ def main():
     if raw is None:
         fail(4, "no AA data: run refresh.py first")
     routes = load_routes(root / "routes.json")
-    usage = load_usage(root, args.now, routed_subscriptions(routes))
+    route_pools = sorted({r.pool for m in routes.models for r in m.routes if r.pool})
+    known = list(SUBSCRIPTIONS) + [p for ps in POOLS_OF.values() for p in ps] + route_pools
+    for name in args.exclude_subscription:
+        if name not in known:
+            ap.error("argument --exclude-subscription: invalid choice: %r (choose from %s)"
+                     % (name, ", ".join(known)))
+    usage = load_usage(root, args.now, routed_subscriptions(routes), routes.pools)
     task = TASK_TYPES[args.type]
     excl = tuple(args.exclude_subscription)
     # A council runs at hard unless asked for critical; labels show the difficulty actually used.
@@ -155,6 +164,8 @@ def main():
                                 effort=args.effort)]
         except LookupError as e:
             fail(3, str(e))
+        if picks[0].near_limit:
+            warnings.append("%s is near its usage limit on %s" % (picks[0].model_name, picks[0].subscription))
     else:
         cands = eligible(task, difficulty, routes, aa_by_key, args.env, vision=args.vision,
                          min_context=args.min_context, exclude_subscriptions=excl,
@@ -171,7 +182,8 @@ def main():
 
     # Only subscriptions this host can route to matter; a Claude-only setup shouldn't hear about Cursor.
     relevant = {pool_of(r) for m in routes.models for r in ok_routes(m, args.env)}
-    unknown = [s for s in POOLS if s in relevant and (s not in usage or usage[s].status != "ok")]
+    unknown = [s for s in list(POOLS) + route_pools
+               if s in relevant and (s not in usage or usage[s].status != "ok")]
     if unknown:
         warnings.append("usage unknown for %s" % ", ".join(unknown))
 
