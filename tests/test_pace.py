@@ -37,6 +37,11 @@ class PaceTest(unittest.TestCase):
         self.assertFalse(near_limit(u(win(0.89, 0.5)), self.now))
         self.assertFalse(near_limit(u(Window("w", 0.95, WEEK, self.now - 1)), self.now))
 
+    def test_near_limit_at_a_pools_own_threshold(self):
+        small = SubscriptionUsage("x", "ok", [win(0.62, 0.5)], "", self.now, near_at=0.6)
+        self.assertTrue(near_limit(small, self.now))
+        self.assertFalse(near_limit(SubscriptionUsage("x", "ok", [win(0.62, 0.5)], "", self.now), self.now))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -55,7 +55,7 @@ python3 ~/.agents/skills/model-router/pick.py --type TYPE --difficulty LEVEL --e
 - `--min-context TOKENS`: large input; about 700 tokens per page.
 - `--model NAME`: a model the user named, as a `routes.json` key (`opus-5.5`), family or name part (`Gemini`: the family's top scorer) or provider model id (`claude-opus-5-5`). `PROVIDER:MODEL` (`antigravity:claude-opus-5-5`; `claude` and `chatgpt` work as providers too) uses only that provider's route. Keep `--type` and `--difficulty`; the difficulty sets its effort (quick low, routine medium, hard high, critical xhigh).
 - `--effort LEVEL`: with `--model` only, run at `low`, `medium`, `high`, `xhigh` or `max` instead. Use `max` only when the user asks for it.
-- `--exclude-subscription S`: skip `claude`, `codex`, `cursor`, `opencode-go`, `antigravity` (both pools), `antigravity-gemini` or `antigravity-claude-gpt`; ignored with `--model`.
+- `--exclude-subscription S`: skip `claude`, `codex`, `cursor`, `opencode-go`, `antigravity` (both pools), `antigravity-gemini`, `antigravity-claude-gpt`, or a pool a route names in `routes.json` (a second account); ignored with `--model`.
 
 Ranked picks choose their own effort: each model runs at the cheapest effort that keeps it in the difficulty's score band (quick low or medium, routine and hard medium or high, critical xhigh), never max. Copy the options exactly.
 
@@ -68,6 +68,8 @@ Exit codes:
 - **6** not set up → run Setup, or tell the user to say "set up the model router".
 
 Old-data or synthetic-data warning: tell the user, suggest "refresh the router", don't block. Unknown usage is neutral.
+
+`warning: MODEL is near its usage limit on POOL` (a named pick, such as Fable near its own weekly cap): tell the user before delegating, and if they want several in parallel, say each one draws on that limit. Don't switch models yourself.
 
 ## Act
 

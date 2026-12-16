@@ -12,11 +12,11 @@ CODING = TASK_TYPES["coding"]
 DEEP_NOTE = "OpenCode privacy: EU/US hosting only"
 
 
-def route(provider, model, max_level="max", option="effort", status="ok", note=""):
+def route(provider, model, max_level="max", option="effort", status="ok", note="", pool=""):
     values = {lvl: lvl for lvl in LEVELS}
     if max_level == "high":
         values["xhigh"] = values["max"] = "high"
-    return Route(provider, model, option, values, max_level, {}, status, "2026-12-06", note)
+    return Route(provider, model, option, values, max_level, {}, status, "2026-12-06", note, pool)
 
 
 def entry(key, name, vendor, routes, vision=True, ctx=1_000_000, premium=False, scarce=False):
@@ -360,6 +360,72 @@ class PolicyTests(unittest.TestCase):
             self.assertEqual(str(cm.exception),
                              "named model ambiguous: claude op matches Claude Opus, Claude Opus Old")
 
+
+
+def scoped_usage(plan_used, fable_used, elapsed=0.5):
+    """Claude usage with a Fable-only weekly cap, as the Claude reader returns it."""
+    end = NOW + (1 - elapsed) * WEEK
+    return {"claude": SubscriptionUsage("claude", "ok", [Window("weekly", plan_used, WEEK, end)], "", NOW,
+                                        scoped={"fable": [Window("weekly", fable_used, WEEK, end)]})}
+
+
+class UsageLimitTests(unittest.TestCase):
+    def setUp(self):
+        self.routes = catalog()
+
+    def cands(self, difficulty):
+        return eligible(CODING, difficulty, self.routes, aa_for(), "t3")
+
+    def test_a_model_scoped_limit_counts_only_for_that_models_routes(self):
+        u = scoped_usage(0.10, 0.40)  # the plan paces at 0.2, Fable's own cap at 0.8
+        fable = named_pick(self.routes, "fable", "hard", "t3", u, NOW)
+        self.assertAlmostEqual(fable.pace, 0.8)
+        self.assertTrue(fable.reason.endswith("claude pace 0.80 (fable limit 40%)"), fable.reason)
+        opus = named_pick(self.routes, "claude:opus", "hard", "t3", u, NOW)
+        self.assertAlmostEqual(opus.pace, 0.2)
+        self.assertTrue(opus.reason.endswith("claude pace 0.20"), opus.reason)
+
+    def test_critical_moves_off_a_model_near_its_scoped_limit(self):
+        picks, _, _ = choose(CODING, "critical", self.cands("critical"), scoped_usage(0.10, 0.40), NOW, "t3")
+        self.assertEqual(keys(picks), ["fable"])
+        picks, alts, warnings = choose(CODING, "critical", self.cands("critical"), scoped_usage(0.10, 0.92),
+                                       NOW, "t3")
+        self.assertEqual(keys(picks), ["sol"])  # the next best score; the plan itself is far from its limit
+        self.assertNotIn("fable", keys(alts))
+        self.assertEqual(warnings, [])
+        self.assertFalse(picks[0].near_limit)
+
+    def test_named_pick_flags_a_near_limit_route(self):
+        u = scoped_usage(0.10, 0.92)
+        p = named_pick(self.routes, "fable", "critical", "t3", u, NOW)
+        self.assertEqual(p.provider, "claudeAgent")  # a named pick still runs; pick.py warns
+        self.assertTrue(p.near_limit)
+        self.assertFalse(named_pick(self.routes, "claude:opus", "critical", "t3", u, NOW).near_limit)
+
+    def test_a_small_pool_counts_as_near_its_limit_sooner(self):
+        u = usage(claude=0.9, antigravity_claude_gpt=(0.65, 0.99))  # paces 0.9 and 0.66
+        self.assertEqual(named_pick(self.routes, "opus", "hard", "t3", u, NOW).provider, "antigravity")
+        u["antigravity-claude-gpt"].near_at = 0.6
+        p = named_pick(self.routes, "opus", "hard", "t3", u, NOW)
+        self.assertEqual((p.provider, p.near_limit), ("claudeAgent", False))
+
+    def test_a_second_account_is_its_own_pool(self):
+        sol = next(m for m in self.routes.models if m.key == "sol")
+        sol.routes.append(route("codex_1a2b", "gpt-sol", option="reasoningEffort", pool="codex-personal"))
+        u = usage(codex=1.6, claude=1.2, antigravity_gemini=1.4)  # no reading for codex-personal
+        picks, _, _ = choose(CODING, "hard", self.cands("hard"), u, NOW, "t3")
+        p = picks[0]
+        self.assertEqual((p.model_key, p.provider, p.subscription), ("sol", "codex_1a2b", "codex-personal"))
+        self.assertTrue(p.reason.endswith("codex-personal pace 1.00 (unknown)"), p.reason)
+        picks, _, _ = choose(CODING, "hard", self.cands("hard"), u, NOW, "t3",
+                             exclude_subscriptions=("codex-personal",))
+        self.assertEqual(keys(picks), ["neon"])
+        # Hosts that run one provider can't reach another account's instance.
+        self.assertEqual(named_pick(self.routes, "sol", "hard", "codex", u, NOW).provider, "codex")
+        # The retry step names the pick's provider: an instance id works as a prefix, in any case.
+        p = named_pick(self.routes, "codex_1a2b:gpt-sol", "hard", "t3", {}, NOW)
+        self.assertEqual((p.provider, p.subscription), ("codex_1a2b", "codex-personal"))
+        self.assertEqual(named_pick(self.routes, "CODEX_1A2B:sol", "hard", "t3", u, NOW).provider, "codex_1a2b")
 
 
 def rows(name, **levels):

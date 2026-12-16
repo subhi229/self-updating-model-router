@@ -10,7 +10,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -23,6 +23,7 @@ SUBSCRIPTIONS = ("claude", "codex", "cursor", "opencode-go", "antigravity")
 # Usage is read and balanced per pool; a subscription with several pools lists them here.
 POOLS_OF = {"antigravity": ANTIGRAVITY_POOLS}
 POOLS = tuple(p for s in SUBSCRIPTIONS for p in POOLS_OF.get(s, (s,)))
+SUBSCRIPTION_OF_POOL = {p: s for s in SUBSCRIPTIONS for p in POOLS_OF.get(s, (s,))}
 SOURCE_TIMEOUT_S = 5
 USAGE_TTL_S = 900
 CODEX_DAYS = 14
@@ -191,6 +192,26 @@ def read_opencode_go(settings_path: Path, now: float, opener=urllib.request.urlo
 CLAUDE_URL = "https://api.anthropic.com/api/oauth/usage"
 
 
+def _claude_scoped(data: dict) -> Dict[str, List[Window]]:
+    """Weekly limits on some models only (`limits` entries with a `scope_key`, such as Fable's), each as a share
+    of its own cap, by lowercase scope key."""
+    out: Dict[str, List[Window]] = {}
+    for lim in data.get("limits") or []:
+        if not isinstance(lim, dict):
+            continue
+        key = str(lim.get("scope_key") or "").strip().lower()
+        pct = lim.get("percent_precise")
+        pct = pct if isinstance(pct, (int, float)) else lim.get("percent")
+        if not key or lim.get("group") != "weekly" or not isinstance(pct, (int, float)):
+            continue
+        try:
+            resets = _parse_iso(lim["resets_at"])
+        except (KeyError, TypeError, ValueError, AttributeError):
+            continue
+        out.setdefault(key, []).append(Window("weekly", float(pct) / 100, 10080 * 60, resets))
+    return out
+
+
 def _claude_credentials_file() -> Path:
     base = os.environ.get("CLAUDE_CONFIG_DIR")
     return (Path(base) if base else Path.home() / ".claude") / ".credentials.json"
@@ -237,7 +258,7 @@ def read_claude(now: float, token_lookup: Optional[Callable[[], Optional[str]]] 
                                    _parse_iso(w["resets_at"])))
         if not wins:
             return _unknown(sub, "no usage windows in response", now)
-        return SubscriptionUsage(sub, "ok", wins, "", now)
+        return SubscriptionUsage(sub, "ok", wins, "", now, scoped=_claude_scoped(data))
     except urllib.error.HTTPError as e:
         return _unknown(sub, "HTTP %d" % e.code, now)
     except Exception as e:
@@ -350,12 +371,15 @@ def read_all(now: float, readers: Optional[Dict[str, Reader]] = None,
              only: Optional[Iterable[str]] = None) -> Dict[str, SubscriptionUsage]:
     """Run the readers in parallel; usage comes back keyed by pool (a reader returns one usage, or
     {pool: usage} for a subscription with pools). `only` limits them to those subscriptions, so nothing is
-    read or sent for a subscription the user doesn't route to."""
+    read or sent for a subscription the user doesn't route to. A name in `only` with no reader (a second
+    account's pool) comes back unknown."""
     readers = readers if readers is not None else _default_readers()
+    out: Dict[str, SubscriptionUsage] = {}
     if only is not None:
         keep = set(only)
+        out.update({p: _unknown(p, "no usage reader", now) for name in keep - set(readers)
+                    for p in POOLS_OF.get(name, (name,))})
         readers = {k: v for k, v in readers.items() if k in keep}
-    out: Dict[str, SubscriptionUsage] = {}
     ex = ThreadPoolExecutor(max_workers=max(1, len(readers)))
     try:
         futures = {name: ex.submit(fn, now) for name, fn in readers.items()}
@@ -376,31 +400,66 @@ def read_all(now: float, readers: Optional[Dict[str, Reader]] = None,
 
 
 def _from_dict(d: dict) -> SubscriptionUsage:
+    scoped = {k: [Window(**w) for w in ws] for k, ws in (d.get("scoped") or {}).items()}
     return SubscriptionUsage(d["subscription"], d["status"],
-                             [Window(**w) for w in d["windows"]], d["detail"], d["read_at"])
+                             [Window(**w) for w in d["windows"]], d["detail"], d["read_at"], scoped=scoped)
+
+
+def with_pool_settings(usage: Dict[str, SubscriptionUsage],
+                       settings: Dict[str, Dict[str, float]]) -> Dict[str, SubscriptionUsage]:
+    """`usage` with each pool's `near_limit` setting from routes.json applied."""
+    return {k: replace(u, near_at=float(settings[k]["near_limit"])) if "near_limit" in settings.get(k, {}) else u
+            for k, u in usage.items()}
+
+
+def max_ages(settings: Dict[str, Dict[str, float]]) -> Dict[str, float]:
+    """Each pool's `max_age_s` setting from routes.json: how old its cached reading may be."""
+    return {p: float(s["max_age_s"]) for p, s in settings.items() if "max_age_s" in s}
+
+
+def _save_cache(cache_path: Path, read_at: float, usage: Dict[str, SubscriptionUsage]) -> None:
+    def plain(u):
+        d = asdict(u)
+        del d["near_at"]  # a routes.json setting, applied after reading
+        return d
+    try:
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(json.dumps({"read_at": read_at, "usage": {k: plain(v) for k, v in usage.items()}},
+                                         indent=1))
+    except OSError:
+        pass
 
 
 def cached_usage(cache_path: Path, now: float, max_age_s: int = USAGE_TTL_S,
-                 refresh: bool = False, reader=read_all,
-                 only: Optional[Iterable[str]] = None) -> Dict[str, SubscriptionUsage]:
+                 refresh: bool = False, reader=read_all, only: Optional[Iterable[str]] = None,
+                 max_age_by_pool: Optional[Dict[str, float]] = None) -> Dict[str, SubscriptionUsage]:
+    """Usage from the cache while it is under `max_age_s` old; otherwise read. A pool in `max_age_by_pool` whose
+    reading is older than its own limit is re-read alone (with the rest of its subscription), so a small pool can
+    be checked before every pick without re-reading the others."""
     cache_path = Path(cache_path)
     only = None if only is None else set(only)
     # `only` names subscriptions; the cache is keyed by pool.
     pools = None if only is None else {p for s in only for p in POOLS_OF.get(s, (s,))}
+
+    def wanted(usage):
+        return usage if pools is None else {k: v for k, v in usage.items() if k in pools}
+    cached = None
     if not refresh:
         try:
             data = json.loads(cache_path.read_text())
-            fresh = 0 <= now - data["read_at"] <= max_age_s
-            if fresh and (pools is None or pools <= set(data["usage"])):
-                usage = {k: _from_dict(v) for k, v in data["usage"].items()}
-                return usage if pools is None else {k: v for k, v in usage.items() if k in pools}
+            if 0 <= now - data["read_at"] <= max_age_s and (pools is None or pools <= set(data["usage"])):
+                cached = data["read_at"], {k: _from_dict(v) for k, v in data["usage"].items()}
         except Exception:
             pass
+    if cached is not None:
+        read_at, usage = cached
+        stale = {SUBSCRIPTION_OF_POOL.get(p, p) for p, age in (max_age_by_pool or {}).items()
+                 if p in wanted(usage) and not 0 <= now - usage[p].read_at <= age}
+        if not stale:
+            return wanted(usage)
+        usage.update(reader(now, only=stale))
+        _save_cache(cache_path, read_at, usage)  # the rest keeps its age
+        return wanted(usage)
     result = reader(now) if only is None else reader(now, only=only)
-    try:
-        cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(json.dumps(
-            {"read_at": now, "usage": {k: asdict(v) for k, v in result.items()}}, indent=1))
-    except OSError:
-        pass
+    _save_cache(cache_path, now, result)
     return result

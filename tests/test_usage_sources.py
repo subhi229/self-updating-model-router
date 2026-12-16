@@ -161,6 +161,30 @@ class ClaudeTest(unittest.TestCase):
         self.assertEqual(seen["timeout"], 5)
         self.assertNotIn("fake-token", u.detail)
 
+    def test_read_claude_model_scoped_limits(self):
+        data = json.loads((FIX / "claude-usage.json").read_text())
+        u = us.read_claude(self.NOW, token_lookup=self._tok(), opener=self._opener(data))
+        self.assertAlmostEqual(u.windows[0].used_fraction, 0.30)  # the plan's own window is unchanged
+        self.assertEqual(list(u.scoped), ["fable"])
+        [w] = u.scoped["fable"]
+        self.assertEqual((w.name, w.window_seconds), ("weekly", 10080 * 60))
+        self.assertAlmostEqual(w.used_fraction, 0.476)  # the precise figure, as a share of Fable's own cap
+        self.assertEqual(w.resets_at, us._parse_iso("2026-12-11T11:00:00.355958+00:00"))
+
+    def test_read_claude_skips_scoped_limits_it_cannot_place(self):
+        reset = "2026-12-11T11:00:00Z"
+        data = {"seven_day": {"utilization": 40, "resets_at": reset}, "limits": [
+            {"kind": "weekly_scoped", "group": "weekly", "percent": 10, "resets_at": reset},  # no scope key
+            {"kind": "weekly_scoped", "group": "monthly", "percent": 10, "resets_at": reset, "scope_key": "x"},
+            {"kind": "weekly_scoped", "group": "weekly", "resets_at": reset, "scope_key": "y"},  # no figure
+            {"kind": "weekly_scoped", "group": "weekly", "percent": 10, "scope_key": "z"},  # no reset time
+            {"kind": "weekly_scoped", "group": "weekly", "percent": 10, "resets_at": "soon", "scope_key": "w"},
+            {"kind": "weekly_scoped", "group": "weekly", "percent": 5, "resets_at": reset, "scope_key": "Opus"}]}
+        u = us.read_claude(self.NOW, token_lookup=self._tok(), opener=self._opener(data))
+        self.assertEqual(u.status, "ok")  # a bad entry never costs the plan's own reading
+        self.assertEqual(list(u.scoped), ["opus"])  # keys are lowercased: they are matched to model ids
+        self.assertAlmostEqual(u.scoped["opus"][0].used_fraction, 0.05)
+
     def test_read_claude_both_windows(self):
         data = {"five_hour": {"utilization": 12.5, "resets_at": "2026-12-06T15:00:00+00:00"},
                 "seven_day": {"utilization": 40, "resets_at": "2026-12-11T11:00:00Z"},
@@ -359,6 +383,57 @@ class ReadAllTest(unittest.TestCase):
                 self.assertEqual(set(got), set(us.POOLS_OF["antigravity"]))
             self.assertEqual(calls, [{"antigravity"}])  # second call served from the cache
 
+    def test_read_all_marks_a_pool_without_a_reader_unknown(self):
+        r = us.read_all(1000.0, readers={"codex": ok("codex")}, only={"codex", "codex-personal"})
+        self.assertEqual(r["codex"].status, "ok")
+        self.assertEqual((r["codex-personal"].status, r["codex-personal"].detail), ("unknown", "no usage reader"))
+
+    def test_cached_usage_caches_a_pool_without_a_reader(self):
+        calls = []
+
+        def reader(now, only=None):
+            calls.append(only)
+            return us.read_all(now, readers={"codex": ok("codex")}, only=only)
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "usage.json"
+            for t in (1000.0, 1010.0):
+                got = us.cached_usage(p, t, reader=reader, only={"codex", "codex-personal"})
+                self.assertEqual(set(got), {"codex", "codex-personal"})
+            self.assertEqual(len(calls), 1)  # not re-read on every pick
+
+    def test_cached_usage_rereads_only_pools_past_their_own_max_age(self):
+        calls = []
+
+        def reader(now, only=None):
+            calls.append(set(only))
+            out = {"claude": SubscriptionUsage("claude", "ok", [], "", now)}
+            out.update({p: SubscriptionUsage(p, "ok", [], "", now) for p in us.POOLS_OF["antigravity"]})
+            return {k: v for k, v in out.items() if k in {p for s in only for p in us.POOLS_OF.get(s, (s,))}}
+        only = {"claude", "antigravity"}
+        ages = {"antigravity-claude-gpt": 60}
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "usage.json"
+            us.cached_usage(p, 1000.0, reader=reader, only=only, max_age_by_pool=ages)
+            us.cached_usage(p, 1050.0, reader=reader, only=only, max_age_by_pool=ages)
+            self.assertEqual(len(calls), 1)  # within 60 s: from the cache
+            got = us.cached_usage(p, 1100.0, reader=reader, only=only, max_age_by_pool=ages)
+            self.assertEqual(calls[1], {"antigravity"})  # only the subscription that owns the stale pool
+            self.assertEqual(got["antigravity-claude-gpt"].read_at, 1100.0)
+            self.assertEqual(got["claude"].read_at, 1000.0)
+            # The rest of the cache keeps its age: everything is re-read once the normal TTL has passed.
+            got = us.cached_usage(p, 1000.0 + us.USAGE_TTL_S + 1, reader=reader, only=only, max_age_by_pool=ages)
+            self.assertEqual(calls[2], only)
+
+    def test_cache_keeps_scoped_limits(self):
+        def reader(now, only=None):
+            w = Window("weekly", 0.5, 604800, now + 1000)
+            return {"claude": SubscriptionUsage("claude", "ok", [w], "", now, scoped={"fable": [w]})}
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "usage.json"
+            us.cached_usage(p, 1000.0, reader=reader, only={"claude"})
+            got = us.cached_usage(p, 1010.0, reader=None, only={"claude"})  # must come from the cache
+            self.assertEqual(got["claude"].scoped, {"fable": [Window("weekly", 0.5, 604800, 2000.0)]})
+
     def test_read_all_isolates_failures(self):
         def boom(now):
             raise RuntimeError("bad")
@@ -384,6 +459,16 @@ class ReadAllTest(unittest.TestCase):
         r = us.read_all(1.0, readers={"antigravity": boom})
         self.assertEqual(set(r), AG_POOLS)
         self.assertEqual({u.status for u in r.values()}, {"unknown"})
+
+
+class PoolSettingsTest(unittest.TestCase):
+    def test_settings_set_a_pools_threshold_and_max_age(self):
+        settings = {"antigravity-claude-gpt": {"near_limit": 0.6, "max_age_s": 60}, "claude": {"max_age_s": 300}}
+        u = {p: ok(p)(1.0) for p in ("claude", "antigravity-claude-gpt")}
+        got = us.with_pool_settings(u, settings)
+        self.assertEqual((got["antigravity-claude-gpt"].near_at, got["claude"].near_at), (0.6, 0.9))
+        self.assertEqual(u["antigravity-claude-gpt"].near_at, 0.9)  # the input is left alone
+        self.assertEqual(us.max_ages(settings), {"antigravity-claude-gpt": 60, "claude": 300})
 
 
 class CacheTest(unittest.TestCase):

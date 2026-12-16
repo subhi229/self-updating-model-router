@@ -7,6 +7,9 @@
   },
   "seven_day_opus": null,
   "limits": [
-    {"kind": "weekly_all", "group": "weekly", "percent": 30, "resets_at": "2026-12-11T11:00:00.355958+00:00"}
+    {"kind": "weekly_all", "group": "weekly", "percent": 30, "resets_at": "2026-12-11T11:00:00.355958+00:00"},
+    {"kind": "weekly_scoped", "group": "weekly", "percent": 48, "percent_precise": 47.6,
+     "resets_at": "2026-12-11T11:00:00.355958+00:00", "scope": {"model": {"id": null, "display_name": "Fable"}},
+     "scope_key": "fable"}
   ]
 }

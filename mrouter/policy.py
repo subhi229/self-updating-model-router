@@ -59,6 +59,7 @@ class Pick:
     reason: str
     level: str  # the effort level the options set, from LEVELS
     next_level: Optional[str] = None  # the next level up to xhigh that changes the options: the retry step
+    near_limit: bool = False  # the route is near a usage limit (only a named pick, or a pick with no other choice)
     # `subscription` holds the usage pool: the subscription, or an Antigravity pool (`pool_of`).
 
 
@@ -74,14 +75,20 @@ class _Routed:
     near: bool
     level: str
     scored: Scored
+    note: str = ""
 
 
-def _usage_of(usage: Dict[str, SubscriptionUsage], sub: str, now: float) -> Tuple[float, str, bool]:
-    """(pace, status, near limit) for a subscription; missing usage is neutral and unknown."""
-    u = usage.get(sub)
+def _usage_of(usage: Dict[str, SubscriptionUsage], route: Route, now: float) -> Tuple[float, str, bool, str]:
+    """(pace, status, near limit, note) for the pool `route` draws from, counting any limit on its model alone
+    (Claude's Fable cap: a scope key its model id contains). Missing usage is neutral and unknown."""
+    u = usage.get(pool_of(route))
     if u is None:
-        return NEUTRAL_PACE, "unknown", False
-    return subscription_pace(u, now), u.status, near_limit(u, now)
+        return NEUTRAL_PACE, "unknown", False, ""
+    scoped = [(k, w) for k, ws in u.scoped.items() if k in route.model.lower() for w in ws]
+    if scoped:
+        u = replace(u, windows=u.windows + [w for _, w in scoped])
+    note = ", ".join(f"{k} limit {w.used_fraction * 100:.0f}%" for k, w in scoped)
+    return subscription_pace(u, now), u.status, near_limit(u, now), note
 
 
 def match_aa(routes: Routes, aa_models: List[AAModel]) -> Dict[str, AAModel]:
@@ -150,11 +157,11 @@ def best_route(model: ModelEntry, level: str, env: str, usage: Dict[str, Subscri
     ok = ok_routes(model, env, exclude_subscriptions)
     need = LEVELS.index(level)
     routes = [r for r in ok if LEVELS.index(r.max_level) >= need] or ok
-    routes = [r for r in routes if not _usage_of(usage, pool_of(r), now)[2]] or routes
+    routes = [r for r in routes if not _usage_of(usage, r, now)[2]] or routes
     if not routes:
         return None
     # min() keeps the first of equal paces, so ties fall to catalog order.
-    return min(routes, key=lambda r: _usage_of(usage, pool_of(r), now)[0])
+    return min(routes, key=lambda r: _usage_of(usage, r, now)[0])
 
 
 def elo_scale(aa_by_key: Dict[str, AAModel],
@@ -301,13 +308,13 @@ def _route_ranked(candidates: List[Candidate], difficulty: str, top: Optional[fl
                 continue
             _, lvl, s = min(passing, key=lambda t: (_cost(t[2]), t[0]))
             sub = pool_of(route)
-            pace, status, near = _usage_of(usage, sub, now)
+            pace, status, near, note = _usage_of(usage, route, now)
             # Routes clear of their limit first; ranked by score, the better score; then as in best_route, routes
             # that reach the level and the lowest pace; then the lower cost.
             key = (near, -s.score if by_score else 0.0, LEVELS.index(lvl) > LEVELS.index(route.max_level), pace,
                    _cost(s), j)
             if best is None or key < best[0]:
-                best = (key, _Routed(c, i, route, sub, pace, status, near, lvl, s))
+                best = (key, _Routed(c, i, route, sub, pace, status, near, lvl, s, note))
         if best is not None:
             out.append(best[1])
     return out
@@ -324,14 +331,17 @@ def _next_level(route: Route, level: str) -> Optional[str]:
     return None
 
 
+def _pace_text(sub: str, pace: float, status: str, note: str) -> str:
+    return f"{sub} pace {pace:.2f}" + (" (unknown)" if status != "ok" else "") + (f" ({note})" if note else "")
+
+
 def _to_pick(r: _Routed, why: str) -> Pick:
     c, s = r.cand, r.scored
-    unknown = " (unknown)" if r.status != "ok" else ""
     sent = _aa_effort(r.route, r.level) if r.route.effort_option else ""
     at = (f", at {s.effort}" if s.effort == sent else f", {s.effort}'s score: no AA row at {sent}") if s.effort else ""
-    reason = f"score {s.score:.0f} ({s.source}{at}); {why}; {r.sub} pace {r.pace:.2f}{unknown}"
+    reason = f"score {s.score:.0f} ({s.source}{at}); {why}; {_pace_text(r.sub, r.pace, r.status, r.note)}"
     return Pick(c.model.key, c.model.name, r.route.provider, r.route.model, options_for(r.route, r.level),
-                r.sub, r.pace, r.status, s.score, reason, r.level, _next_level(r.route, r.level))
+                r.sub, r.pace, r.status, s.score, reason, r.level, _next_level(r.route, r.level), r.near)
 
 
 def _order_key(difficulty: str, r: _Routed) -> tuple:
@@ -428,14 +438,16 @@ def _unavailable_reason(model: ModelEntry, env: str) -> str:
     return "; ".join(notes) or "no routes"
 
 
-# `<prefix>:<model>` in a named query pins the route's provider.
+# `<prefix>:<model>` in a named query pins the route's provider. Any provider id in routes.json works too (a
+# second account's T3 provider instance), in any case.
 PROVIDER_PREFIXES = {"claudeagent": "claudeAgent", "claude": "claudeAgent", "codex": "codex", "chatgpt": "codex",
                      "cursor": "cursor", "opencode": "opencode", "antigravity": "antigravity"}
 
 
-def _split_provider(query: str) -> Tuple[Optional[str], str]:
+def _split_provider(query: str, providers: Sequence[str] = ()) -> Tuple[Optional[str], str]:
     prefix, sep, rest = query.partition(":")
-    provider = PROVIDER_PREFIXES.get(prefix.strip().lower()) if sep else None
+    key = prefix.strip().lower()
+    provider = (PROVIDER_PREFIXES.get(key) or next((p for p in providers if p.lower() == key), None)) if sep else None
     return (provider, rest.strip()) if provider else (None, query)
 
 
@@ -473,7 +485,7 @@ def named_pick(routes: Routes, key: str, difficulty: str, env: str, usage: Dict[
     """The user's named model, ignoring premium, scarce and AA data, at the difficulty's effort or `effort`.
     `key` may start with a provider prefix (`antigravity:claude-opus-5-5`) to use only that provider's routes.
     Raises LookupError when unavailable."""
-    provider, query = _split_provider(key)
+    provider, query = _split_provider(key, sorted({r.provider for m in routes.models for r in m.routes}))
 
     def can_run(m: ModelEntry) -> bool:
         rs = [r for r in m.routes if provider is None or r.provider == provider]
@@ -490,7 +502,7 @@ def named_pick(routes: Routes, key: str, difficulty: str, env: str, usage: Dict[
             reason = f"{provider}: {reason}"
         raise LookupError(f"named model unavailable: {model.name} ({reason})")
     sub = pool_of(route)
-    pace, status, _ = _usage_of(usage, sub, now)
-    unknown = " (unknown)" if status != "ok" else ""
+    pace, status, near, note = _usage_of(usage, route, now)
     return Pick(model.key, model.name, route.provider, route.model, options_for(route, level), sub, pace,
-                status, None, f"named by user; {sub} pace {pace:.2f}{unknown}", level, _next_level(route, level))
+                status, None, f"named by user; {_pace_text(sub, pace, status, note)}", level,
+                _next_level(route, level), near)
