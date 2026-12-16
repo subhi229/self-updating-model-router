@@ -155,7 +155,7 @@ def main() -> int:
     p.add_argument("--status", choices=STATUSES)
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("mark")
-    p.add_argument("provider", choices=PROVIDERS)
+    p.add_argument("provider")  # a built-in provider, or a second account's T3 instance id from routes.json
     p.add_argument("model")
     p.add_argument("status", choices=STATUSES)
     p.add_argument("--note", default="")

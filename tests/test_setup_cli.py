@@ -76,6 +76,21 @@ class SetupCliTest(unittest.TestCase):
         self.assertEqual([x["model"] for x in ok_rows], ["claude-opus-5-5"])
         self.assertEqual(self.run_setup("mark", "codex", "nope", "ok").returncode, 1)
 
+    def test_mark_a_second_accounts_route(self):
+        self.run_setup("init", "--providers", "codex")
+        data = self.routes()
+        first = data["models"][0]["routes"][0]
+        data["models"][0]["routes"].append(dict(first, provider="codex_1a2b", pool="codex-personal"))
+        (self.root / "routes.json").write_text(json.dumps(data))
+        r = self.run_setup("mark", "codex_1a2b", first["model"], "ok", "--day", "2026-12-16")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        mine = [rt for rt in self.routes()["models"][0]["routes"] if rt["provider"] == "codex_1a2b"]
+        self.assertEqual([(rt["status"], rt["checked"]) for rt in mine], [("ok", "2026-12-16")])
+        self.assertEqual(self.routes()["models"][0]["routes"][0]["status"], "unchecked")  # the main account's
+        r = self.run_setup("mark", "codex_9z", first["model"], "ok")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("no route codex_9z", r.stderr)
+
     def test_check_reports_missing_pieces(self):
         r = self.run_setup("check", "--json")
         self.assertEqual(r.returncode, 1)
