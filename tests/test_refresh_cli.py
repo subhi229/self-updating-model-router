@@ -104,6 +104,55 @@ class RefreshCliTest(unittest.TestCase):
         self.assertIn("Pick changes:\n- none\n", entry)
         self.assertLess(log.index("## 2026-12-13"), log.index("## 2026-12-06"))
 
+    def with_new_models(self):
+        """The fixture plus a new OpenAI model whose first AA row is its weakest effort, and a new Moonshot model
+        that scores below every catalogued one. Neither is in routes.json."""
+        data = json.loads(FIXTURE.read_text())
+
+        def row(name, creator, score):
+            return {"id": "id-" + name, "name": name, "release_date": "2026-12-11", "model_creator": {"name": creator},
+                    "evaluations": {"artificial_analysis_intelligence_index": score}}
+
+        data["data"] += [row("GPT-6.4 Astra (Low)", "OpenAI", 43.0), row("GPT-6.4 Astra (Max)", "OpenAI", 70.0),
+                         row("Kimi K4", "Moonshot AI", 5.0)]
+        r = self.run_refresh("--input", str(self.write_input("new.json", data)), "--day", "2026-12-14")
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def coding_rows(self):
+        text = (self.root / "scorecard.md").read_text()
+        table = next(s for s in text.split("### ")[1:] if s.startswith("Coding"))
+        return [l for l in table.splitlines() if l.startswith("| ") and not l.startswith("| Model")]
+
+    def test_new_model_ranked_in_scorecard_at_its_best_score(self):
+        self.with_new_models()
+        rows = self.coding_rows()
+        self.assertTrue(rows[0].startswith("| GPT-6.4 Astra | 70.0 (overall) |"), rows[0])
+        self.assertTrue(rows[0].endswith("| not in routes.json |"), rows[0])
+
+    def test_new_model_below_top_ten_still_ranked(self):
+        self.with_new_models()
+        rows = self.coding_rows()
+        self.assertTrue(rows[-1].startswith("| Kimi K4 | 5.0 (overall) |"), rows[-1])
+
+    def test_new_model_never_picked(self):
+        self.with_new_models()
+        text = (self.root / "scorecard.md").read_text()
+        picks = text.split("## Picks")[1].split("## Rankings")[0]
+        self.assertNotIn("GPT-6.4 Astra", picks)
+
+    def test_new_models_named_above_picks(self):
+        self.with_new_models()
+        head = (self.root / "scorecard.md").read_text().split("## Picks")[0]
+        self.assertIn("GPT-6.4 Astra", head)
+        self.assertIn("Kimi K4", head)
+
+    def test_changelog_names_new_model_with_best_score(self):
+        self.with_new_models()
+        log = (self.root / "changelog.md").read_text()
+        line = next(l for l in log.splitlines() if l.startswith("New AA models"))
+        self.assertIn("GPT-6.4 Astra (overall 70)", line)
+        self.assertNotIn("(Low)", line)
+
     def test_refresh_no_key_exits_2(self):
         fake = self.root / "fakebin"
         fake.mkdir()

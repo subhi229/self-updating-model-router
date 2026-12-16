@@ -1,9 +1,9 @@
 """Scorecard and changelog rendering."""
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Optional, Sequence, Tuple
 
-from .aa import AAModel
+from .aa import AAModel, display_name
 from .policy import DIFFICULTIES, choose, eligible, elo_scale
 from .routes import Routes
 from .scoring import TASK_TYPES, task_score
@@ -39,22 +39,27 @@ def picks_table(routes: Routes, aa_by_key: Dict[str, AAModel], now: float,
     return out
 
 
+NOT_ROUTED = "not in routes.json"
+
+
 def _rankings(routes: Routes, aa_by_key: Dict[str, AAModel],
-              efforts_by_key: Optional[Dict[str, Dict[str, AAModel]]] = None):
-    """Groups of (labels, rows) where rows are (model, aa, score, source), best first. Elo is scaled as in picks."""
+              efforts_by_key: Optional[Dict[str, Dict[str, AAModel]]] = None, new: Sequence[AAModel] = ()):
+    """Groups of (labels, rows) where rows are (name, aa, score, source, vision, routes), best first. Elo is scaled
+    as in picks. `new` models (`new_models`) are scored the same way; their routes cell is NOT_ROUTED."""
     groups: Dict[tuple, Tuple[List[str], list]] = {}
     elo = elo_scale(aa_by_key, efforts_by_key)
+    entries = [(m.name, aa_by_key[m.key], "yes" if m.vision else "no",
+                ", ".join(dict.fromkeys(r.provider for r in m.routes if r.status == "ok")) or "none")
+               for m in routes.models if m.key in aa_by_key]
+    entries += [(display_name(a.name), a, "unknown", NOT_ROUTED) for a in new]
     for tkey, task in TASK_TYPES.items():
         rows = []
-        for m in routes.models:
-            aa = aa_by_key.get(m.key)
-            if aa is None:
-                continue
+        for name, aa, vision, provs in entries:
             score, source = task_score(aa, task, elo)
             if score is not None:
-                rows.append((m, aa, score, source))
-        rows.sort(key=lambda r: -r[2])  # stable: ties keep catalog order
-        sig = tuple((r[0].key, round(r[2], 6)) for r in rows)
+                rows.append((name, aa, score, source, vision, provs))
+        rows.sort(key=lambda r: -r[2])  # stable: ties keep catalog order, new models last
+        sig = tuple((r[0], round(r[2], 6)) for r in rows)
         groups.setdefault(sig, ([], rows))[0].append(task.label)
     return list(groups.values())
 
@@ -65,7 +70,8 @@ def _esc(s: str) -> str:
 
 def render_scorecard(fetched: str, tier: str, routes: Routes, aa_by_key: Dict[str, AAModel], table: Dict,
                      unmatched: List[str], synthetic: bool = False,
-                     efforts_by_key: Optional[Dict[str, Dict[str, AAModel]]] = None) -> str:
+                     efforts_by_key: Optional[Dict[str, Dict[str, AAModel]]] = None,
+                     new_models: Sequence[AAModel] = ()) -> str:
     L: List[str] = ["# Model Router Scorecard", "",
                     f"Scores: Artificial Analysis (artificialanalysis.ai), {tier} tier, fetched {fetched[:10]}.", ""]
     if synthetic:
@@ -76,19 +82,25 @@ def render_scorecard(fetched: str, tier: str, routes: Routes, aa_by_key: Dict[st
     if tier == "free":
         para += (" On the free tier, coding, research, long documents and screenshots all rank by "
                  "the overall intelligence index.")
-    L += [para, "", "## Picks", "", "| Type | Difficulty | T3 | Plain Claude Code |", "|---|---|---|---|"]
+    L += [para, ""]
+    if new_models:
+        L += [f"New models {NOT_ROUTED} yet: {', '.join(display_name(a.name) for a in new_models)}. "
+              "The rankings below include them on the same scale wherever Artificial Analysis has scored them, "
+              "but picks can't use them until they are added.", ""]
+    L += ["## Picks", "", "| Type | Difficulty | T3 | Plain Claude Code |", "|---|---|---|---|"]
     for tkey, task in TASK_TYPES.items():
         for diff in DIFFICULTIES:
             row = table[tkey][diff]
             L.append(f"| {task.label} | {diff} | {_esc(row['t3'])} | {_esc(row['claude-code'])} |")
     L += ["", "## Rankings", ""]
-    for labels, rows in _rankings(routes, aa_by_key, efforts_by_key):
+    for labels, rows in _rankings(routes, aa_by_key, efforts_by_key, new_models):
         L += [f"### {', '.join(labels)}", "",
               "| Model | Score (source) | AA cost/task | Vision | Routes (ok providers) |", "|---|---|---|---|---|"]
-        for m, aa, score, source in rows[:RANK_ROWS]:
+        # The top rows, plus every new model wherever it ranks, so a new release is never cut off.
+        shown = [r for i, r in enumerate(rows) if i < RANK_ROWS or r[5] == NOT_ROUTED]
+        for name, aa, score, source, vision, provs in shown:
             cost = "n/a" if aa.cost_per_task is None else f"${aa.cost_per_task:.2f}" + ("~" if aa.cost_estimated else "")
-            provs = ", ".join(dict.fromkeys(r.provider for r in m.routes if r.status == "ok")) or "none"
-            L.append(f"| {m.name} | {score:.1f} ({source}) | {cost} | {'yes' if m.vision else 'no'} | {provs} |")
+            L.append(f"| {_esc(name)} | {score:.1f} ({source}) | {cost} | {vision} | {provs} |")
         L.append("")
     L += ["## Unmatched", "", "Models in `routes.json` with no Artificial Analysis data:", ""]
     L += [f"- {n}" for n in unmatched] or ["- none"]

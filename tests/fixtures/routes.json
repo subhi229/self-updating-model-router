@@ -570,6 +570,56 @@
       ]
     },
     {
+      "key": "gpt-6.3-astra",
+      "name": "GPT-6.3 Astra",
+      "vendor": "openai",
+      "aa_names": [
+        "gpt 6.3 astra"
+      ],
+      "vision": true,
+      "context_tokens": 1000000,
+      "premium": false,
+      "scarce": false,
+      "routes": [
+        {
+          "provider": "codex",
+          "model": "gpt-6.3-astra",
+          "effort_option": "reasoningEffort",
+          "effort_values": {
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "xhigh": "xhigh",
+            "max": "max"
+          },
+          "max_level": "max",
+          "fixed_options": {},
+          "status": "ok",
+          "checked": "2026-12-06",
+          "note": ""
+        },
+        {
+          "provider": "cursor",
+          "model": "gpt-6.3-astra",
+          "effort_option": "reasoning",
+          "effort_values": {
+            "low": "low",
+            "medium": "medium",
+            "high": "high",
+            "xhigh": "xhigh",
+            "max": "max"
+          },
+          "max_level": "max",
+          "fixed_options": {
+            "fastMode": false
+          },
+          "status": "blocked",
+          "checked": "2026-12-06",
+          "note": "example: blocked by an account setting"
+        }
+      ]
+    },
+    {
       "key": "gpt-6.2-astra",
       "name": "GPT-6.2 Astra",
       "vendor": "openai",

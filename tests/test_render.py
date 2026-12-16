@@ -2,8 +2,8 @@ import json
 import unittest
 from pathlib import Path
 
-from mrouter.aa import AAModel, parse_models
-from mrouter.policy import eligible, match_aa, match_efforts
+from mrouter.aa import AAModel, display_name, parse_models
+from mrouter.policy import eligible, match_aa, match_efforts, new_models
 from mrouter.render import diff_picks, picks_table, render_changelog_entry, render_scorecard
 from mrouter.routes import load_routes
 
@@ -95,13 +95,11 @@ class NewAANamesTest(unittest.TestCase):
         return {"id": "id-" + name, "name": name, "release_date": date, "model_creator": {"name": creator}}
 
     def names(self, *extra):
-        import sys
-        sys.path.insert(0, str(MR))
-        from refresh import new_aa_names
         routes = load_routes(MR / "tests" / "fixtures" / "routes.json")
         raw = json.loads((MR / "tests/fixtures/aa-free-sample.json").read_text())
         raw["data"] = raw["data"] + list(extra)
-        return new_aa_names(routes, raw, match_aa(routes, parse_models(raw)))
+        models = parse_models(raw)
+        return [display_name(a.name) for a in new_models(routes, models, match_aa(routes, models))]
 
     def test_newer_moonshot_flagged_older_not(self):
         got = self.names(self.item("Kimi K4", "2026-12-01"), self.item("Kimi K2", "2026-01-01"))
