@@ -16,8 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from mrouter.aa import ENDPOINTS, AAError, fetch_all, get_api_key, normalize_name, parse_models  # noqa: E402
-from mrouter.policy import match_aa, match_efforts  # noqa: E402
+from mrouter.aa import ENDPOINTS, AAError, display_name, fetch_all, get_api_key, parse_models  # noqa: E402
+from mrouter.policy import match_aa, match_efforts, new_models  # noqa: E402
 from mrouter.render import diff_picks, picks_table, render_changelog_entry, render_scorecard  # noqa: E402
 from mrouter.routes import load_routes  # noqa: E402
 
@@ -28,39 +28,10 @@ CHANGELOG_HEAD = "# Model Router Changelog\n\n"
 REFUSED = "refused: AA data has no scorable models for routes.json; nothing written"
 
 
-CREATOR_VENDOR = {
-    "anthropic": "anthropic", "openai": "openai", "google": "google", "xai": "xai",
-    "moonshot ai": "moonshot", "moonshot": "moonshot", "z ai": "zhipu", "zhipu ai": "zhipu",
-    "zhipu": "zhipu", "alibaba": "alibaba", "qwen": "alibaba", "minimax": "minimax",
-    "xiaomi": "xiaomi", "tencent": "tencent", "deepseek": "deepseek", "meituan": "meituan",
-    "longcat": "meituan"}
-
-
-def vendor_of(item):
-    c = ((item.get("model_creator") or {}).get("name") or "").lower().strip()
-    return CREATOR_VENDOR.get(c) or c.replace(" ", "")
-
-
-def new_aa_names(routes, raw, aa_by_key):
-    """AA models from a routes.json vendor that aren't catalogued and are newer than that vendor's newest
-    matched model. A vendor with no matched model has no baseline and is skipped."""
-    vendors = {m.vendor.lower() for m in routes.models}
-    known = {n for m in routes.models for n in m.aa_names}
-    matched_ids = {a.id for a in aa_by_key.values()}
-    newest = {}
-    for it in raw.get("data", []):
-        if it.get("id") in matched_ids:
-            v = vendor_of(it)
-            newest[v] = max(newest.get(v, ""), it.get("release_date") or "")
-    out, seen = [], set()
-    for it in raw.get("data", []):
-        v = vendor_of(it)
-        base = normalize_name(it.get("name", ""))
-        if (v in vendors and v in newest and (it.get("release_date") or "") > newest[v]
-                and base not in known and base not in seen):
-            seen.add(base)
-            out.append(it["name"])
-    return out
+def new_model_label(a):
+    """A new model for the changelog: its name without the effort, and its best overall score."""
+    name = display_name(a.name)
+    return name if a.intelligence is None else f"{name} (overall {a.intelligence:g})"
 
 
 def saved_tier(root):
@@ -134,10 +105,11 @@ def main():
     unmatched = [m.name for m in routes.models if m.key not in aa_by_key]
     efforts = match_efforts(routes, models)
     table = picks_table(routes, aa_by_key, time.time(), efforts)
+    new = new_models(routes, models, aa_by_key)
 
     (root / "scorecard.md").write_text(
         render_scorecard(fetched, tier, routes, aa_by_key, table, unmatched, synthetic=synthetic,
-                         efforts_by_key=efforts))
+                         efforts_by_key=efforts, new_models=new))
     # Diff against the picks from before the day's first run, so a same-day rerun (after the ping) still
     # shows the AA-driven changes.
     latest = data / "picks-latest.json"
@@ -152,7 +124,7 @@ def main():
     (data / f"picks-{day}.json").write_text(json.dumps(table, indent=1, ensure_ascii=False))
     shutil.copyfile(data / f"picks-{day}.json", latest)
 
-    entry = render_changelog_entry(day, diffs, unmatched, new_aa_names(routes, raw, aa_by_key))
+    entry = render_changelog_entry(day, diffs, unmatched, [new_model_label(a) for a in new])
     cl = root / "changelog.md"
     cl.write_text(add_changelog_entry(cl.read_text() if cl.exists() else "", day, entry))
 

@@ -2,7 +2,7 @@
 
 **An agent skill that picks the best model and effort for every subagent, using live [Artificial Analysis](https://artificialanalysis.ai) rankings, and spreads the work across all your AI subscriptions so no single one runs out first.**
 
-The rankings update themselves. When a new model ships and climbs the leaderboard, the router starts using it. You don't edit a prompt or a model list.
+The rankings update themselves. When a model you have climbs the leaderboard, the router starts using it, with no prompt to edit. When a new model ships, the scorecard ranks it straight away and flags it until you add it to your model list.
 
 ![Rankings: self-updating](https://img.shields.io/badge/rankings-self--updating-2ea44f)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB)
@@ -323,7 +323,7 @@ Exit codes:
 - **`effort_values`** maps the router's effort levels to the values the provider accepts. A provider without xhigh maps it to its high value. A route that tops out below max maps max to its top value and sets `max_level` to that level.
 - **`routes`** lists every way to reach the model, such as Claude through Claude Code or through Antigravity. The router chooses between them by usage.
 - **`status`** is set by pinging. Only `ok` routes are used.
-- To **add a model**, copy an entry, change its fields, then run "refresh the router". Each refresh lists newly released models from your vendors in `changelog.md`.
+- To **add a model**, copy an entry, change its fields, then run "refresh the router". Each refresh ranks newly released models from your vendors in `scorecard.md` on the same scale as your catalog, marked "not in routes.json", and lists them with their best overall score in `changelog.md`. Picks can't use a model until it has an entry.
 
 ## Privacy and network calls
 

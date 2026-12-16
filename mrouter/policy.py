@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .aa import EFFORTS, AAModel, effort_of
+from .aa import EFFORTS, AAModel, effort_of, vendor_of
 from .pace import NEUTRAL_PACE, SubscriptionUsage, near_limit, subscription_pace
 from .routes import LEVELS, ModelEntry, Route, Routes, effort_value, options_for, pool_of, subscription_of
 from .scoring import TaskType, elo_range, task_score
@@ -91,6 +91,25 @@ def match_aa(routes: Routes, aa_models: List[AAModel]) -> Dict[str, AAModel]:
         if rows:
             out[m.key] = max(rows, key=lambda a: (a.intelligence is not None, a.intelligence or 0.0))
     return out
+
+
+def new_models(routes: Routes, aa_models: List[AAModel], aa_by_key: Dict[str, AAModel]) -> List[AAModel]:
+    """The best row of each AA model from a routes.json vendor that isn't catalogued and is newer than that vendor's
+    newest matched model, in AA order. A vendor with no matched model has no baseline and is skipped."""
+    vendors = {m.vendor.lower() for m in routes.models}
+    known = {n for m in routes.models for n in m.aa_names}
+    newest: Dict[str, str] = {}
+    for a in aa_by_key.values():
+        v = vendor_of(a.creator)
+        newest[v] = max(newest.get(v, ""), a.release_date)
+    best: Dict[str, AAModel] = {}
+    for a in aa_models:
+        v = vendor_of(a.creator)
+        if v in vendors and v in newest and a.release_date > newest[v] and a.base_name not in known:
+            prev = best.get(a.base_name)
+            if prev is None or (a.intelligence or -1.0) > (prev.intelligence or -1.0):
+                best[a.base_name] = a
+    return list(best.values())
 
 
 def match_efforts(routes: Routes, aa_models: List[AAModel]) -> Dict[str, Dict[str, AAModel]]:

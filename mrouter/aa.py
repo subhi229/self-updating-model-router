@@ -57,6 +57,27 @@ class AAModel:
     cost_estimated: bool
     price_in: Optional[float]
     price_out: Optional[float]
+    release_date: str = ""
+
+
+# AA creator names, lowercased, to routes.json vendors.
+CREATOR_VENDOR = {
+    "anthropic": "anthropic", "openai": "openai", "google": "google", "xai": "xai",
+    "moonshot ai": "moonshot", "moonshot": "moonshot", "z ai": "zhipu", "zhipu ai": "zhipu",
+    "zhipu": "zhipu", "alibaba": "alibaba", "qwen": "alibaba", "minimax": "minimax",
+    "xiaomi": "xiaomi", "tencent": "tencent", "deepseek": "deepseek", "meituan": "meituan",
+    "longcat": "meituan"}
+
+
+def vendor_of(creator: str) -> str:
+    c = (creator or "").lower().strip()
+    return CREATOR_VENDOR.get(c) or c.replace(" ", "")
+
+
+def display_name(name: str) -> str:
+    """An AA row's model name without the parentheses that name its effort or mode: "GPT-6.3 Astra (Low)" gives
+    "GPT-6.3 Astra"."""
+    return re.sub(r"\s*\([^)]*\)", "", name).strip()
 
 
 def normalize_name(name: str) -> str:
@@ -168,5 +189,6 @@ def parse_models(raw: Dict[str, Any]) -> List[AAModel]:
             capabilities={k: _num(ev.get(v)) for k, v in CAPABILITY_KEYS.items()},
             benchmarks={k: float(v) for k, v in ev.items()
                         if k not in _EXCLUDED_EVAL_KEYS and _num(v) is not None},
-            cost_per_task=cost, cost_estimated=estimated, price_in=p_in, price_out=p_out))
+            cost_per_task=cost, cost_estimated=estimated, price_in=p_in, price_out=p_out,
+            release_date=it.get("release_date") or ""))
     return out
