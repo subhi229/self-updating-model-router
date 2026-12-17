@@ -53,7 +53,7 @@ flowchart LR
 ```
 
 - **Automatic:** each pick checks how old the saved scores are. At 7 days or more it fetches fresh rankings first. That costs 4 requests of the free tier's 100 a day, and it retries at most every 6 hours when you're offline.
-- **Full refresh:** say "refresh the router" to fetch scores, ping every model, and list newly released models from vendors you use.
+- **Full refresh:** say "refresh the router" to update the skill itself, fetch scores, ping every model, and list newly released models from vendors you use.
 - **Safety net:** if scores are more than 14 days old (say the refresh keeps failing), every pick carries a warning.
 
 ## What it picks
@@ -202,7 +202,7 @@ The agent will:
 2. ping every model with a one-line connectivity check, and mark each one `ok` or `failed`;
 3. fetch the rankings (4 API requests) and build `scorecard.md`;
 4. read your subscription usage;
-5. offer a weekly "refresh the router" job. This is optional, since picks refresh old scores on their own.
+5. offer a weekly "refresh the router" job. Picks refresh old scores on their own, but the weekly job is what keeps the skill itself up to date (see Updating).
 
 On macOS, the first usage read may ask whether `python3` can use the **Claude Code-credentials** Keychain item. Choose *Always Allow* to balance your Claude usage, or *Deny* to treat it as neutral.
 
@@ -235,7 +235,7 @@ Routing: coding/hard → GPT-6.2 Astra via codex (gpt-6.2-astra) options {"reaso
 | `$model-router` | usage table, scorecard date and the current picks for every task type |
 | `$model-router review this supplier contract` | shows the pick, alternates and usage, then asks whether to run it |
 | `$model-router review this contract and do it` | picks and delegates straight away |
-| "refresh the router" | fresh scores, pings every model, reports changes and new models |
+| "refresh the router" | updates the skill, fresh scores, pings every model, reports changes and new models |
 | "set up the model router" | the setup above |
 
 **From the command line.** Example output (scores and usage made up):
@@ -295,6 +295,7 @@ Exit codes:
 | `refresh.py` | Fetches rankings and writes `data/`, `scorecard.md` and `changelog.md`. `--input FILE` re-scores saved data without an API request; `--tier pro` uses a Pro key's benchmarks. |
 | `usage.py` | Prints the pace of each subscription, and of any per-model cap on its own line (`claude (fable)`). `--refresh` skips the 15-minute cache. |
 | `setup_router.py` | `check`, `init`, `list` and `mark`; see Setup. |
+| `update.py` | Updates the skill from the git remote you cloned from, fast-forward only; see Updating. `--check` only reports. Exit 0 up to date or updated, 7 update available but not applied, 8 can't check. |
 
 ## Your catalog: `routes.json`
 
@@ -347,6 +348,7 @@ Exit codes:
 | `opencode.ai` | usage check, only if you route to OpenCode Go and a key is found | that key, from OpenCode's `auth.json`, `OPENCODE_API_KEY`, T3 Code's settings or the Keychain |
 | `daily-cloudcode-pa.googleapis.com` (consumer sign-ins) or `cloudcode-pa.googleapis.com` | usage check, only if you route to Antigravity and T3 Code is signed in to it | the access token and project id from T3 Code's Antigravity sign-in files |
 | `oauth2.googleapis.com` | only when that access token has expired | the sign-in's refresh token, to get a new access token (nothing is written back) |
+| `github.com`, or wherever you cloned from | the weekly refresh, through `update.py` | a `git fetch` of this repository; nothing about your setup |
 
 - Nothing else is contacted, and there is no telemetry. Usage is read only for subscriptions that have working routes in your `routes.json`.
 - Codex usage is read from local files.
@@ -355,11 +357,23 @@ Exit codes:
 
 ## Updating
 
+The weekly "refresh the router" updates the skill first. `update.py` fetches new commits from the repository you cloned and fast-forwards to them, and the refresh summary lists what changed. If you have edited or committed files in the folder, it leaves the folder as it is and the summary says an update is waiting.
+
+Installed before 2026-12-17? Your copy doesn't have that step yet, so update once by hand. The same command updates at any time:
+
 ```bash
 git -C ~/.agents/skills/model-router pull
 ```
 
-Your `routes.json` and data are left alone. To pick up models newly added to `routes.example.json`, copy their entries into your `routes.json`, or rerun `setup_router.py init --force` and ping again.
+Without a weekly refresh, the skill only changes when you run that command.
+
+Automatic updates run new code from this repository on your machine before you have read it. To get the notice in the refresh summary instead, and update by hand:
+
+```bash
+mkdir -p ~/.config/model-router && touch ~/.config/model-router/no-auto-update
+```
+
+Updates never touch your `routes.json` or data, which git ignores. To pick up models newly added to `routes.example.json`, copy their entries into your `routes.json`, or rerun `setup_router.py init --force` and ping again.
 
 A `routes.json` from before the xhigh effort level still works, but most of its routes run critical work at their `high` value (routes whose max value is `xhigh` send `xhigh`), and `setup_router.py check` notes how many. Say "refresh the router" to have your agent add the values, or copy each route's `effort_values` from `routes.example.json`. Where a route's max value was `xhigh`, also set its `max_level` to `xhigh`.
 
