@@ -62,9 +62,9 @@ Ranked picks choose their own effort: each model runs at the cheapest effort tha
 If the saved scores are 7 or more days old, `pick.py` fetches fresh ones first (one stderr line says so). Each pick prints `TYPE/LEVEL → MODEL via PROVIDER (MODEL_ID) options {…} — reason`, then `alternates:` and `warning:` lines.
 
 Exit codes:
-- **3** `named model unavailable: …` → tell the user, stop, never substitute. `named model ambiguous: Q matches A, B, …` → ask the user which one, listing the matches. Never switch model family.
+- **3** `named model unavailable: …` → tell the user, stop, never substitute. `named model ambiguous: Q matches A, B, …` (only for names with no AA scores; a family name like `Gemini`, `Opus` or `Astra` already resolves to that family's highest-scoring model) → ask the user which one, listing the matches. Never switch model family.
 - **4** no AA data → Fallback.
-- **5** no eligible candidates → Fallback, unless `--vision`, `--min-context` or `--exclude-subscription` was used: then tell the user no model meets those filters and report the task blocked.
+- **5** no eligible candidates → Fallback, unless `--vision`, `--min-context` or `--exclude-subscription` was used: then tell the user no model meets those filters and report the task blocked. A rerun from On failure step 3 follows that step instead.
 - **6** not set up → run Setup, or tell the user to say "set up the model router".
 
 Old-data or synthetic-data warning: tell the user, suggest "refresh the router", don't block. Unknown usage is neutral.
@@ -86,7 +86,7 @@ Before delegating, print each pick line verbatim as one line, prefixed `Routing:
 
 1. Retry once one effort step up: rerun with `--model PROVIDER:T3_MODEL --effort NEXT`, from the pick's `--json` fields `provider`, `t3_model` and `next_level` (the next level that changes the options). Skip on rate-limit or quota errors, or when `next_level` is null.
 2. If the user named the model: stop and report the task blocked. Never move to an alternate.
-3. Otherwise rerun the original command with `--exclude-subscription` set to the failed pick's `--json` field `subscription`, copied exactly (an Antigravity pick gives its pool, so the other pool stays usable). An Antigravity error that is not a quota or rate-limit error (sign-in, outage) takes `antigravity` instead. Use its first pick. Exit 5 here means blocked.
+3. Otherwise rerun the original command with `--exclude-subscription` set to the failed pick's `--json` field `subscription`, copied exactly (an Antigravity pick gives its pool, so the other pool stays usable). An Antigravity error that is not a quota or rate-limit error (sign-in, outage) takes `antigravity` instead. Use its first pick. If it exits 5, no other subscription can take the task (plain Claude Code has only one): rerun the original command with `--model PROVIDER:T3_MODEL` from the first entry in the failed run's `--json` `alternates` whose `subscription` matches the failed pick's, and use that pick. Another model on the same subscription can still work, such as Opus when only Fable's own weekly cap ran out. No such alternate means blocked.
 4. Then report the task blocked.
 
 Always tell the user about any spillover.
