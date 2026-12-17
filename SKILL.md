@@ -13,7 +13,7 @@ Paths below assume the standard install, `~/.agents/skills/model-router`. If thi
 
 - **Covered:** general-purpose subagents and `delegate_task` children whose model and effort you choose, including councils and fan-outs.
 - **Not covered (don't route):** typed agents whose definition sets their model or tools (for example Explore, Plan or code reviewers); skills that name a model on purpose; your own main session. Models the user names skip ranking (`--model`).
-- **Pinging or checking all models** is not routed: run step 3 of "Refresh the router", without `pick.py`.
+- **Pinging or checking all models** is not routed: run step 4 of "Refresh the router", without `pick.py`.
 
 ## Classify
 
@@ -104,16 +104,17 @@ Run on "set up the model router" or after exit 6. Repeat `python3 ~/.agents/skil
 3. **Ping:** `python3 ~/.agents/skills/model-router/setup_router.py list --status unchecked --json`. Ping every row at its `ping_options`, in parallel batches of about 10 (T3 Code: `delegate_task`; Claude Code: Agent tool as in Act, effort `low`), task: `Connectivity check. Reply with exactly one line: PONG followed by the model name you are running as. Do not use any tools and do not read or write any files.` Wait for completion notifications; don't poll. Record each result: `python3 ~/.agents/skills/model-router/setup_router.py mark PROVIDER MODEL ok`, or `failed --note "ERROR"`. If the host can't start subagents on a provider, mark that provider's routes `ok` only when the user confirms the subscription.
 4. **Scores:** `python3 ~/.agents/skills/model-router/refresh.py` (4 Artificial Analysis requests).
 5. **Usage:** `python3 ~/.agents/skills/model-router/usage.py --refresh`.
-6. Show `check`, the usage table and one sample pick (`pick.py --type coding --difficulty hard --env HOST`). Mention that picks refresh old scores by themselves; offer a weekly "refresh the router" (T3 Code: `schedule_task`; elsewhere a cron job running `refresh.py`).
+6. Show `check`, the usage table and one sample pick (`pick.py --type coding --difficulty hard --env HOST`). Mention that picks refresh old scores by themselves; offer a weekly "refresh the router" (T3 Code: `schedule_task`; elsewhere a cron job running `update.py`, then `refresh.py` whatever `update.py` returns).
 
 ## Refresh the router
 
-1. `python3 ~/.agents/skills/model-router/refresh.py`. Exit 2 (no AA key), 3 (AA error, or AA data with no scorable models; nothing is written) or 6 (not set up): report it, continue.
-2. T3 Code: diff `orchestrator_capabilities` (each provider) against `routes.json`: new and removed models, changed effort values. List new models as "unmapped" with a suggested entry (copy its shape from `routes.example.json`); don't add them.
+1. `python3 ~/.agents/skills/model-router/update.py` updates the skill from the repository it was cloned from (fast-forward only; the user's own files are never touched). Exit 0 `updated`: read this file again and follow its "Refresh the router" from step 2. Exit 0 `up to date`, 7 (update available, not applied) or 8 (can't check): continue, and put its message in the summary.
+2. `python3 ~/.agents/skills/model-router/refresh.py`. Exit 2 (no AA key), 3 (AA error, or AA data with no scorable models; nothing is written) or 6 (not set up): report it, continue.
+3. T3 Code: diff `orchestrator_capabilities` (each provider) against `routes.json`: new and removed models, changed effort values. List new models as "unmapped" with a suggested entry (copy its shape from `routes.example.json`); don't add them.
    On any host, when `setup_router.py check` notes routes with no `xhigh` value, add the values to `routes.json` yourself: copy the route's `effort_values` and `max_level` from `routes.example.json` when it has the route; otherwise use the model's xhigh option if it offers one, else its high value.
-3. Ping every route in `routes.json` (any status, except never-route items) as in Setup step 3. Record results with `python3 ~/.agents/skills/model-router/setup_router.py mark`; a `blocked` route stays `blocked` if it fails the same way.
-4. Rerun step 1 with `--input ~/.agents/skills/model-router/data/aa-latest.json` (no AA request) so the scorecard shows the new statuses.
-5. Run `python3 ~/.agents/skills/model-router/usage.py --refresh`, then summarise: pick changes (`changelog.md`), new or failing models, the usage table, actions for the user.
+4. Ping every route in `routes.json` (any status, except never-route items) as in Setup step 3. Record results with `python3 ~/.agents/skills/model-router/setup_router.py mark`; a `blocked` route stays `blocked` if it fails the same way.
+5. Rerun step 2 with `--input ~/.agents/skills/model-router/data/aa-latest.json` (no AA request) so the scorecard shows the new statuses.
+6. Run `python3 ~/.agents/skills/model-router/usage.py --refresh`, then summarise: the update result (step 1), pick changes (`changelog.md`), new or failing models, the usage table, actions for the user.
 
 ## Rules
 
