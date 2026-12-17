@@ -362,15 +362,15 @@ The weekly "refresh the router" updates the skill first. `update.py` fetches new
 Installed before 2026-12-17? Your copy doesn't have that step yet, so update once by hand. The same command updates at any time:
 
 ```bash
-git -C ~/.agents/skills/model-router pull
+git -C ~/.agents/skills/model-router pull --ff-only
 ```
 
-Without a weekly refresh, the skill only changes when you run that command.
+If git says it can't fast-forward, your copy has commits of its own: merge or rebase them yourself. Without a weekly refresh, the skill only changes when you run that command.
 
 Automatic updates run new code from this repository on your machine before you have read it. To get the notice in the refresh summary instead, and update by hand:
 
 ```bash
-mkdir -p ~/.config/model-router && touch ~/.config/model-router/no-auto-update
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/model-router" && touch "${XDG_CONFIG_HOME:-$HOME/.config}/model-router/no-auto-update"
 ```
 
 Updates never touch your `routes.json` or data, which git ignores. To pick up models newly added to `routes.example.json`, copy their entries into your `routes.json`, or rerun `setup_router.py init --force` and ping again.

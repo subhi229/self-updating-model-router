@@ -1,8 +1,11 @@
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 MR = Path(__file__).resolve().parent.parent
@@ -44,9 +47,12 @@ class UpdateCliTest(unittest.TestCase):
     def head(self, repo):
         return self.git(repo, "rev-parse", "HEAD")
 
-    def run_update(self, root, *args):
+    def run_update(self, root, *args, env=None):
         return subprocess.run([sys.executable, str(MR / "update.py"), "--root", str(root), *args],
-                              env=self.env, capture_output=True, text=True, timeout=120)
+                              env=dict(self.env, **(env or {})), capture_output=True, text=True, timeout=120)
+
+    def by_hand(self, root):
+        return "git -C %s pull --ff-only" % shlex.quote(str(root))
 
     def test_up_to_date(self):
         before = self.head(self.skill)
@@ -82,7 +88,8 @@ class UpdateCliTest(unittest.TestCase):
         self.assertEqual(self.head(self.skill), before)
         self.assertEqual((self.skill / "SKILL.md").read_text(), "my own edit\n")
         self.assertIn("Read the Fable cap", r.stdout)
-        self.assertIn("git -C %s pull" % self.skill, r.stdout)
+        self.assertIn("edited: SKILL.md", r.stdout)
+        self.assertIn(self.by_hand(self.skill), r.stdout)
 
     def test_local_commits_are_left_alone(self):
         (self.skill / "notes.md").write_text("mine\n")
@@ -93,7 +100,7 @@ class UpdateCliTest(unittest.TestCase):
         r = self.run_update(self.skill)
         self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
         self.assertEqual(self.head(self.skill), before)
-        self.assertIn("git -C %s pull" % self.skill, r.stdout)
+        self.assertIn(self.by_hand(self.skill), r.stdout)
 
     def test_untracked_file_in_the_way_leaves_the_copy_unchanged(self):
         (self.skill / "new.py").write_text("mine\n")
@@ -153,6 +160,151 @@ class UpdateCliTest(unittest.TestCase):
         self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
         self.assertEqual(self.head(self.skill), before)
 
+
+    def test_never_overwrites_an_ignored_file(self):
+        (self.author / ".gitignore").write_text("routes.json\ndata/\n")
+        self.git(self.author, "add", ".gitignore")
+        self.git(self.author, "commit", "-q", "-m", "Ignore your own files")
+        self.git(self.author, "push", "-q", "origin", "HEAD:main")
+        self.assertEqual(self.run_update(self.skill).returncode, 0)
+        (self.skill / "routes.json").write_text("mine\n")
+        before = self.head(self.skill)
+        (self.author / "routes.json").write_text("theirs\n")
+        self.git(self.author, "add", "-f", "routes.json")
+        self.git(self.author, "commit", "-q", "-m", "Track routes.json")
+        self.git(self.author, "push", "-q", "origin", "HEAD:main")
+        r = self.run_update(self.skill)
+        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+        self.assertEqual(self.head(self.skill), before)
+        self.assertEqual((self.skill / "routes.json").read_text(), "mine\n")
+
+    def test_an_inherited_git_dir_never_redirects_the_update(self):
+        other = self.base / "other"
+        self.git(self.base, "clone", "-q", str(self.origin), str(other))
+        before = self.head(other)
+        new = self.push_change("pick.py", "Read the Fable cap")
+        r = self.run_update(self.skill, env={"GIT_DIR": str(other / ".git")})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.head(self.skill), new)
+        self.assertEqual(self.head(other), before)
+        self.assertFalse((other / "pick.py").exists())
+
+    def test_check_never_moves_another_branch(self):
+        self.git(self.skill, "config", "--add", "remote.origin.fetch", "+refs/heads/main:refs/heads/work")
+        self.git(self.skill, "checkout", "-q", "-b", "work")
+        (self.skill / "notes.md").write_text("mine\n")
+        self.git(self.skill, "add", "notes.md")
+        self.git(self.skill, "commit", "-q", "-m", "My notes")
+        work = self.head(self.skill)
+        self.git(self.skill, "checkout", "-q", "main")
+        self.push_change("pick.py", "Read the Fable cap")
+        r = self.run_update(self.skill, "--check")
+        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+        self.assertEqual(self.git(self.skill, "rev-parse", "work"), work)
+
+    def test_never_asks_for_a_password(self):
+        class Deny(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="private"')
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Deny)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        asked = self.base / "asked"
+        askpass = self.base / "askpass.sh"
+        askpass.write_text("#!/bin/sh\ntouch %s\necho secret\n" % shlex.quote(str(asked)))
+        askpass.chmod(0o755)
+        self.git(self.skill, "remote", "set-url", "origin", "http://127.0.0.1:%d/repo.git" % server.server_port)
+        r = self.run_update(self.skill, env={"GIT_ASKPASS": str(askpass), "SSH_ASKPASS": str(askpass)})
+        self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+        self.assertFalse(asked.exists())
+
+    def test_deleted_upstream_branch_installs_nothing(self):
+        before = self.head(self.skill)
+        self.push_change("pick.py", "Withdrawn change")
+        self.assertEqual(self.run_update(self.skill, "--check").returncode, 7)
+        self.git(self.origin, "config", "receive.denyDeleteCurrent", "ignore")
+        self.git(self.author, "push", "-q", "origin", ":main")
+        r = self.run_update(self.skill)
+        self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+        self.assertEqual(self.head(self.skill), before)
+
+    def test_commit_subjects_in_another_encoding(self):
+        self.git(self.skill, "config", "i18n.logOutputEncoding", "ISO-8859-1")
+        new = self.push_change("pick.py", "Caf\u00e9 fix")
+        r = self.run_update(self.skill)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.head(self.skill), new)
+        self.assertIn("Caf\u00e9 fix", r.stdout)
+
+    def test_unreadable_config_folder_counts_as_automatic_updates_off(self):
+        folder = self.base / "config" / "model-router"
+        folder.mkdir(parents=True)
+        folder.chmod(0)
+        self.addCleanup(folder.chmod, 0o755)
+        before = self.head(self.skill)
+        self.push_change("pick.py", "Read the Fable cap")
+        r = self.run_update(self.skill)
+        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+        self.assertEqual(self.head(self.skill), before)
+
+    def test_merge_options_in_git_config_cannot_fake_an_update(self):
+        self.git(self.skill, "config", "branch.main.mergeOptions", "--squash")
+        new = self.push_change("pick.py", "Read the Fable cap")
+        r = self.run_update(self.skill)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.head(self.skill), new)
+
+    def test_stale_lock_file_leaves_the_copy_untouched(self):
+        lock = self.skill / ".git" / "refs" / "heads" / "main.lock"
+        lock.write_text("")
+        before = self.head(self.skill)
+        self.push_change("pick.py", "Read the Fable cap")
+        r = self.run_update(self.skill)
+        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+        self.assertEqual(self.head(self.skill), before)
+        self.assertEqual(self.git(self.skill, "status", "--porcelain"), "")
+
+    def test_never_updates_a_submodule(self):
+        parent = self.base / "parent"
+        self.git(self.base, "init", "-q", "-b", "main", str(parent))
+        self.git(parent, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(self.origin), "skill")
+        self.git(parent, "commit", "-q", "-m", "Add the skill")
+        sub = parent / "skill"
+        self.git(sub, "checkout", "-q", "main")
+        before = self.head(sub)
+        self.push_change("pick.py", "Read the Fable cap")
+        r = self.run_update(sub)
+        self.assertEqual(r.returncode, 8, r.stdout + r.stderr)
+        self.assertEqual(self.head(sub), before)
+
+    def test_unfinished_git_operation_is_left_alone(self):
+        (self.skill / ".git" / "rebase-apply").mkdir()
+        before = self.head(self.skill)
+        self.push_change("pick.py", "Read the Fable cap")
+        r = self.run_update(self.skill)
+        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+        self.assertEqual(self.head(self.skill), before)
+
+    def test_paths_with_spaces(self):
+        spaced = self.base / "my skill "
+        self.git(self.base, "clone", "-q", str(self.origin), str(spaced))
+        new = self.push_change("pick.py", "Read the Fable cap")
+        r = self.run_update(spaced)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(self.head(spaced), new)
+        (spaced / "SKILL.md").write_text("my own edit\n")
+        self.push_change("usage.py", "Another change")
+        r = self.run_update(spaced)
+        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+        self.assertIn(self.by_hand(spaced), r.stdout)
 
 if __name__ == "__main__":
     unittest.main()
