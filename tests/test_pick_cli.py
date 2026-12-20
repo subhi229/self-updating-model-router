@@ -305,6 +305,58 @@ class PickCliTest(unittest.TestCase):
             self.assertTrue(out["picks"], env)
             self.assertEqual({p["provider"] for p in out["picks"] + out["alternates"]}, {provider}, env)
 
+    def test_an_invalid_catalog_is_named_without_a_traceback(self):
+        text = (self.root / "routes.json").read_text()
+        (self.root / "routes.json").write_text(text[:len(text) // 2])
+        r = self.run_pick("--type", "coding", "--difficulty", "hard")
+        self.assertEqual(r.returncode, 1)
+        self.assertTrue(r.stderr.startswith("routes.json is invalid: not valid JSON"), r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_an_invalid_catalog_is_named_before_missing_scores(self):
+        (self.root / "routes.json").write_text("{")
+        (self.root / "data/aa-latest.json").unlink()
+        r = self.run_pick("--type", "coding", "--difficulty", "hard")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertTrue(r.stderr.startswith("routes.json is invalid: not valid JSON"), r.stderr)
+
+    def test_scores_with_no_data_list_count_as_missing(self):
+        for text in ("[]", '{"tier": "free", "fetched_at": "%s", "data": null}' % FETCHED):
+            (self.root / "data/aa-latest.json").write_text(text)
+            r = self.run_pick("--type", "coding", "--difficulty", "hard")
+            self.assertEqual(r.returncode, 4, r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+
+    def test_scores_cut_short_count_as_missing(self):
+        (self.root / "data/aa-latest.json").write_text('{"tier": "free", "fetched_at": "2026-12')
+        r = self.run_pick("--type", "coding", "--difficulty", "hard")
+        self.assertEqual(r.returncode, 4, r.stderr)
+        self.assertIn("no AA data", r.stderr)
+
+    def test_a_never_route_model_in_the_catalog_is_not_picked(self):
+        data = json.loads((self.root / "routes.json").read_text())
+        for m in data["models"]:
+            for rt in m["routes"]:
+                if rt["provider"] == "opencode":
+                    rt["model"] = rt["model"].replace("opencode-go/", "opencode/")  # pay-as-you-go
+        (self.root / "routes.json").write_text(json.dumps(data))
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--env", "opencode")
+        self.assertEqual(r.returncode, 5, r.stdout + r.stderr)
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", "glm-5.4")
+        self.assertEqual(r.returncode, 3, r.stdout + r.stderr)
+        self.assertIn("never routed: not a subscription model", r.stderr)
+
+    def test_named_model_that_does_not_fit_the_task_warns(self):
+        r = self.run_pick("--type", "visual", "--difficulty", "hard", "--model", "glm-5.4")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("warning: GLM-5.4 can't see images", r.stdout)
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", "glm-5.4", "--vision",
+                          "--min-context", "2000000")
+        self.assertIn("warning: GLM-5.4 can't see images", r.stdout)
+        self.assertIn("warning: GLM-5.4 takes 1000000 tokens, fewer than --min-context 2000000", r.stdout)
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", "glm-5.4", "--min-context", "500000")
+        self.assertNotIn("warning: GLM-5.4", r.stdout)
+
 
 class AutoRefreshTest(unittest.TestCase):
     """pick.py re-fetches old scores itself; these tests stub the refresh so no network call is made."""
@@ -351,6 +403,7 @@ class AutoRefreshTest(unittest.TestCase):
         from unittest import mock
         with mock.patch.object(self.pick.subprocess, "run", self.fake_run(2)):
             self.assertFalse(self.pick.auto_refresh(self.root, FETCHED_EPOCH))
+
 
 if __name__ == "__main__":
     unittest.main()

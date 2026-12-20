@@ -7,7 +7,6 @@ from __future__ import annotations
 import argparse
 import json
 import re
-import shutil
 import sys
 import time
 from datetime import date
@@ -16,10 +15,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from mrouter.aa import ENDPOINTS, AAError, display_name, fetch_all, get_api_key, parse_models  # noqa: E402
+from mrouter.aa import (ENDPOINTS, AAError, display_name, fetch_all, get_api_key, parse_models,  # noqa: E402
+                        read_saved)
 from mrouter.policy import match_aa, match_efforts, new_models  # noqa: E402
 from mrouter.render import diff_picks, picks_table, render_changelog_entry, render_scorecard  # noqa: E402
-from mrouter.routes import load_routes  # noqa: E402
+from mrouter.files import write_atomic  # noqa: E402
+from mrouter.routes import load_or_exit  # noqa: E402
 
 NO_KEY = ("No Artificial Analysis API key. Set AA_API_KEY, write it to ~/.config/model-router/aa-api-key, "
           "or (macOS) store it in the Keychain service artificialanalysis-api-key. See README, Setup.")
@@ -36,12 +37,18 @@ def new_model_label(a):
 
 def saved_tier(root):
     """The tier the last refresh asked for, so `--tier pro` sticks; free when there is none."""
-    try:
-        raw = json.loads((root / "data" / "aa-latest.json").read_text())
-    except (OSError, ValueError):
-        return "free"
+    raw = read_saved(root / "data" / "aa-latest.json") or {}
     tier = raw.get("requested_tier") or raw.get("tier")
     return tier if tier in ENDPOINTS else "free"
+
+
+def read_picks(path):
+    """A saved picks table, or {} when there is none or it can't be read (a write cut short)."""
+    try:
+        got = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return got if isinstance(got, dict) else {}
 
 
 def add_changelog_entry(text, day, entry):
@@ -68,10 +75,15 @@ def main():
     if not (root / "routes.json").exists():
         print(NOT_SET_UP, file=sys.stderr)
         return 6
+    routes = load_or_exit(root / "routes.json")  # first: an invalid catalog is what the user has to fix
 
     requested = args.tier or saved_tier(root)
     if args.input:
-        src = json.loads(args.input.read_text())
+        src = read_saved(args.input)
+        if src is None:
+            print(f"can't read {args.input}: it is missing or isn't saved Artificial Analysis data; nothing written",
+                  file=sys.stderr)
+            return 3
         requested = args.tier or src.get("requested_tier") or src.get("tier") or "free"
     else:
         key = get_api_key()
@@ -91,7 +103,6 @@ def main():
     if synthetic:
         raw["_synthetic"] = True
 
-    routes = load_routes(root / "routes.json")
     models = parse_models(raw)
     aa_by_key = match_aa(routes, models)
     if not any(a.intelligence is not None for a in aa_by_key.values()):
@@ -100,33 +111,32 @@ def main():
 
     data = root / "data"
     data.mkdir(parents=True, exist_ok=True)
-    (data / f"aa-{day}.json").write_text(json.dumps(raw, indent=1))
-    shutil.copyfile(data / f"aa-{day}.json", data / "aa-latest.json")
+    saved = json.dumps(raw, indent=1)
+    (data / f"aa-{day}.json").write_text(saved)
+    write_atomic(data / "aa-latest.json", saved)  # picks read this one: never half a file
     unmatched = [m.name for m in routes.models if m.key not in aa_by_key]
     efforts = match_efforts(routes, models)
     table = picks_table(routes, aa_by_key, time.time(), efforts)
     new = new_models(routes, models, aa_by_key)
 
-    (root / "scorecard.md").write_text(
-        render_scorecard(fetched, tier, routes, aa_by_key, table, unmatched, synthetic=synthetic,
-                         efforts_by_key=efforts, new_models=new))
+    write_atomic(root / "scorecard.md",
+                 render_scorecard(fetched, tier, routes, aa_by_key, table, unmatched, synthetic=synthetic,
+                                  efforts_by_key=efforts, new_models=new))
     # Diff against the picks from before the day's first run, so a same-day rerun (after the ping) still
     # shows the AA-driven changes.
     latest = data / "picks-latest.json"
     base = data / f"picks-{day}-base.json"
     if not base.exists():
-        if latest.exists():
-            shutil.copyfile(latest, base)
-        else:
-            base.write_text("{}")
-    old = json.loads(base.read_text())
+        base.write_text(json.dumps(read_picks(latest), indent=1, ensure_ascii=False))
+    old = read_picks(base)
     diffs = diff_picks(old, table) if old else []
-    (data / f"picks-{day}.json").write_text(json.dumps(table, indent=1, ensure_ascii=False))
-    shutil.copyfile(data / f"picks-{day}.json", latest)
+    picks = json.dumps(table, indent=1, ensure_ascii=False)
+    (data / f"picks-{day}.json").write_text(picks)
+    write_atomic(latest, picks)
 
     entry = render_changelog_entry(day, diffs, unmatched, [new_model_label(a) for a in new])
     cl = root / "changelog.md"
-    cl.write_text(add_changelog_entry(cl.read_text() if cl.exists() else "", day, entry))
+    write_atomic(cl, add_changelog_entry(cl.read_text() if cl.exists() else "", day, entry))
 
     print(f"refreshed {day}: {len(models)} AA models, {len(aa_by_key)} matched, "
           f"unmatched: {', '.join(unmatched) or 'none'}; {len(diffs)} pick changes")

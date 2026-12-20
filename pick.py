@@ -16,11 +16,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from mrouter.aa import parse_models  # noqa: E402
+from mrouter.aa import parse_models, read_saved  # noqa: E402
 from mrouter.pace import subscription_pace  # noqa: E402
 from mrouter.policy import (DIFFICULTIES, ENVS, choose, council, council_difficulty, eligible,  # noqa: E402
                             match_aa, match_efforts, named_pick, ok_routes)
-from mrouter.routes import LEVELS, load_routes, pool_of, routed_subscriptions  # noqa: E402
+from mrouter.routes import LEVELS, load_or_exit, pool_of, routed_subscriptions  # noqa: E402
 from mrouter.scoring import TASK_TYPES  # noqa: E402
 from mrouter.usage_sources import (POOLS, POOLS_OF, SUBSCRIPTIONS, _from_dict, cached_usage,  # noqa: E402
                                    max_ages, with_pool_settings)
@@ -122,17 +122,17 @@ def main():
     now = args.now if args.now is not None else time.time()
     if not (root / "routes.json").exists():
         fail(6, NOT_SET_UP)
+    routes = load_or_exit(root / "routes.json")  # first: an invalid catalog is what the user has to fix
     aa_path = root / "data" / "aa-latest.json"
-    raw = json.loads(aa_path.read_text()) if aa_path.exists() else None
+    raw = read_saved(aa_path)
     age = data_age_days(raw, now) if raw else None
     may_refresh = args.now is None and not args.no_auto_refresh and not os.environ.get("MODEL_ROUTER_NO_AUTO_REFRESH")
     if may_refresh and (raw is None or age is None or age >= AUTO_REFRESH_DAYS) and auto_refresh(root, now):
         print("refreshed Artificial Analysis scores (saved ones were %s)"
               % ("missing" if raw is None else "%s days old" % age), file=sys.stderr)
-        raw = json.loads(aa_path.read_text())
+        raw = read_saved(aa_path)
     if raw is None:
         fail(4, "no AA data: run refresh.py first")
-    routes = load_routes(root / "routes.json")
     route_pools = sorted({r.pool for m in routes.models for r in m.routes if r.pool})
     known = list(SUBSCRIPTIONS) + [p for ps in POOLS_OF.values() for p in ps] + route_pools
     for name in args.exclude_subscription:
@@ -166,6 +166,13 @@ def main():
             fail(3, str(e))
         if picks[0].near_limit:
             warnings.append("%s is near its usage limit on %s" % (picks[0].model_name, picks[0].subscription))
+        # The user's choice stands; say so when it doesn't fit what the task needs.
+        named = next(m for m in routes.models if m.key == picks[0].model_key)
+        if (task.needs_vision or args.vision) and not named.vision:
+            warnings.append("%s can't see images" % named.name)
+        if named.context_tokens < args.min_context:
+            warnings.append("%s takes %d tokens, fewer than --min-context %d"
+                            % (named.name, named.context_tokens, args.min_context))
     else:
         cands = eligible(task, difficulty, routes, aa_by_key, args.env, vision=args.vision,
                          min_context=args.min_context, exclude_subscriptions=excl,

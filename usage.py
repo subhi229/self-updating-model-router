@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Print live subscription usage and pace. Usage: usage.py [--refresh] [--json]"""
+"""Print live subscription usage and pace. Usage: usage.py [--refresh] [--json] [--root PATH]
+Exit codes: 0 ok, 6 not set up (nothing is read)."""
 import argparse
 import json
 import os
@@ -15,8 +16,10 @@ sys.path.insert(0, str(ROOT))
 from dataclasses import replace  # noqa: E402
 
 from mrouter.pace import near_limit, subscription_pace  # noqa: E402
-from mrouter.routes import load_routes, routed_subscriptions  # noqa: E402
+from mrouter.routes import load_or_exit, routed_subscriptions  # noqa: E402
 from mrouter.usage_sources import POOLS, cached_usage, max_ages, with_pool_settings  # noqa: E402
+
+NOT_SET_UP = 'not set up: no routes.json. Say "set up the model router" or see README, Setup.'
 
 
 def line(name, u, now):
@@ -48,20 +51,24 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--refresh", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--root", type=Path, default=ROOT)
     args = ap.parse_args()
     now = time.time()
-    # With a catalog, read only the subscriptions it routes to; before setup, read them all.
-    catalog = ROOT / "routes.json"
-    routes = load_routes(catalog) if catalog.exists() else None
-    only = routed_subscriptions(routes) if routes else None
-    settings = routes.pools if routes else {}
-    res = cached_usage(ROOT / "data" / "usage.json", now, refresh=args.refresh, only=only,
-                       max_age_by_pool=max_ages(settings))
+    # Only the subscriptions the catalog routes to are read, so before setup there is nothing to read: no login
+    # is opened and nothing is sent for a subscription the user never set up.
+    catalog = args.root / "routes.json"
+    if not catalog.exists():
+        print(NOT_SET_UP, file=sys.stderr)
+        sys.exit(6)
+    routes = load_or_exit(catalog)
+    settings = routes.pools
+    res = cached_usage(args.root / "data" / "usage.json", now, refresh=args.refresh,
+                       only=routed_subscriptions(routes), max_age_by_pool=max_ages(settings))
     res = with_pool_settings(res, settings)
     if args.json:
         print(json.dumps({k: dict(asdict(v), pace=subscription_pace(v, now)) for k, v in res.items()}, indent=1))
     else:
-        extra = sorted({r.pool for m in routes.models for r in m.routes if r.pool}) if routes else []
+        extra = sorted({r.pool for m in routes.models for r in m.routes if r.pool})
         for text in table(res, now, extra):
             print(text)
     sys.stdout.flush()

@@ -165,6 +165,49 @@ class RefreshCliTest(unittest.TestCase):
         self.assertEqual(r.returncode, 2)
         self.assertIn("No Artificial Analysis API key", r.stderr + r.stdout)
 
+    def test_a_picks_file_cut_short_does_not_stop_the_refresh(self):
+        self.assertEqual(self.run_refresh("--input", str(FIXTURE), "--day", "2026-12-06").returncode, 0)
+        (self.root / "data/picks-latest.json").write_text('{"coding":')
+        for _ in range(2):  # the day's base is taken from it: later runs that day must work too
+            r = self.run_refresh("--input", str(FIXTURE), "--day", "2026-12-13")
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("## 2026-12-13", (self.root / "changelog.md").read_text())
+        json.loads((self.root / "data/picks-latest.json").read_text())
+
+    def test_an_input_file_that_cannot_be_read(self):
+        for name, text in (("missing.json", None), ("short.json", '{"data": [')):
+            path = Path(self.inputs.name) / name
+            if text is not None:
+                path.write_text(text)
+            r = self.run_refresh("--input", str(path))
+            self.assertEqual(r.returncode, 3, name)
+            self.assertIn("can't read", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+        self.assertFalse((self.root / "scorecard.md").exists())
+
+    def test_an_invalid_catalog_is_named_without_a_traceback(self):
+        (self.root / "routes.json").write_text("{")
+        for source in (FIXTURE, self.root / "missing.json"):  # the catalog comes first, whatever the input
+            r = self.run_refresh("--input", str(source))
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertTrue(r.stderr.startswith("routes.json is invalid: not valid JSON"), r.stderr)
+
+    def test_saved_scores_that_are_not_scores_do_not_stop_a_refresh(self):
+        (self.root / "data").mkdir()
+        (self.root / "data" / "aa-latest.json").write_text("[]")
+        r = self.run_refresh("--input", str(FIXTURE), "--day", "2026-12-06")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(json.loads((self.root / "data/aa-latest.json").read_text())["data"])
+
+    def test_input_that_is_not_scores_is_refused(self):
+        bad = self.root / "bad.json"
+        for text in ("[]", '{"data": null}'):
+            bad.write_text(text)
+            r = self.run_refresh("--input", str(bad))
+            self.assertEqual(r.returncode, 3, r.stderr)
+            self.assertIn("nothing written", r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+        self.assertFalse((self.root / "scorecard.md").exists())
 
 
 class SavedTierTest(unittest.TestCase):
@@ -178,9 +221,9 @@ class SavedTierTest(unittest.TestCase):
             self.assertEqual(mod.saved_tier(root), "free")
             (root / "data").mkdir()
             latest = root / "data" / "aa-latest.json"
-            latest.write_text(json.dumps({"tier": "free", "requested_tier": "pro"}))
+            latest.write_text(json.dumps({"tier": "free", "requested_tier": "pro", "data": []}))
             self.assertEqual(mod.saved_tier(root), "pro")
-            latest.write_text(json.dumps({"tier": "something-new"}))
+            latest.write_text(json.dumps({"tier": "something-new", "data": []}))
             self.assertEqual(mod.saved_tier(root), "free")
 
 

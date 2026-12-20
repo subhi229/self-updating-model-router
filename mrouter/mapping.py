@@ -8,12 +8,10 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from .aa import _TRAILING, AAModel, display_name, vendor_of
+from .aa import AAModel, _run_settings, display_name, exact_name, vendor_of
 from .policy import creator_vendors, match_aa, new_models, rows_by_name, scored_names
-from .routes import _SUBSCRIPTIONS, LEVELS, ModelEntry, Route, Routes
+from .routes import _SUBSCRIPTIONS, LEVELS, NEVER_VALUES, PIN_OFF, ModelEntry, Route, Routes, forbidden
 
-PIN_OFF = ("ultracode", "fastMode")  # modes the never-route rules keep off: sent as false whenever offered
-NEVER_VALUES = ("ultra", "ultrathink")
 EFFORT_WORDS = ("effort", "reason", "think", "variant")  # in order of preference
 Offer = Dict[str, Any]
 
@@ -33,28 +31,6 @@ def providers_in(doc: Any) -> Iterable[Dict[str, Any]]:
 def _options(offer: Offer) -> List[Dict[str, Any]]:
     opts = offer.get("options")
     return [o for o in opts if isinstance(o, dict) and isinstance(o.get("id"), str)] if isinstance(opts, list) else []
-
-
-def forbidden(driver: str, model_id: str, label: str) -> bool:
-    """Models the never-route rules exclude: Cursor Auto, Antigravity orchestrators, OpenCode models outside the
-    OpenCode Go subscription (`opencode/` and other pay-as-you-go prefixes), free and contributor models."""
-    text = (model_id + " " + label).lower()
-    return ("free" in re.split(r"[^a-z0-9]+", text) or "contributor" in text or model_id.startswith("opencode/")
-            or model_id.startswith("gemini-pro-orchestrator") or (driver == "cursor" and model_id == "default")
-            or (driver == "opencode" and not model_id.startswith("opencode-go/")))
-
-
-def _run_settings(words: str) -> bool:
-    return all(w in _TRAILING for w in re.findall(r"[a-z]+", words.lower()))
-
-
-def exact_name(name: str) -> str:
-    """A name to match on: lowercased, separators as spaces, parenthesised run settings ("(High)", "(Xhigh, Default
-    Fallback)") dropped. Other words stay, so "Gemini Helium (Lite)" and "Qwen4.2" don't match "Gemini Helium" and
-    "Qwen4.2 Max"."""
-    def group(m: "re.Match[str]") -> str:
-        return " " if _run_settings(m.group(1)) else " %s " % m.group(1)
-    return " ".join(re.sub(r"[-_,]", " ", re.sub(r"\(([^)]*)\)", group, name.lower())).split())
 
 
 def offer_names(model_id: str, label: str) -> List[str]:

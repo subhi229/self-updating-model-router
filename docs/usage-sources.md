@@ -28,7 +28,8 @@ This endpoint is undocumented and may change. If it fails, Claude counts as neut
 
 ## codex
 
-- Reads the newest `~/.codex/sessions/**/*.jsonl` changed in the last 14 days, and takes the last line that contains `rate_limits`.
+- Reads the session logs (`*.jsonl`) changed in the last 14 days under `~/.codex/sessions` and `~/.codex/archived_sessions`, or under `$CODEX_HOME` when that is set. T3 Code moves a finished delegate's session to `archived_sessions`.
+- Takes the newest line that contains `rate_limits`, by the line's own `timestamp` (the file's change time when it has none). The newest reading is not always in the newest file: an old session that is written to again holds an old reading.
 - Uses `rate_limits.primary` and `rate_limits.secondary`. Each holds `used_percent` (0–100), `window_minutes` and `resets_at` (epoch seconds).
 - The value is as fresh as your last Codex turn.
 
@@ -39,9 +40,14 @@ This endpoint is undocumented and may change. If it fails, Claude counts as neut
 - The key comes from the first of these that has one:
   1. `~/.local/share/opencode/auth.json` → `["opencode-go"].key`
   2. the `OPENCODE_API_KEY` environment variable
-  3. the `OPENCODE_API_KEY` entry in T3 Code's `~/.t3/userdata/settings.json`
+  3. the `OPENCODE_API_KEY` entry in T3 Code's `~/.t3/userdata/settings.json`, when the value is stored there. Newer T3 Code versions keep the value in their own secret store, which is not read.
   4. the macOS Keychain item `opencode-go-api-key`
 - A 401 or 403 response means the key was rejected, and OpenCode Go is reported as `unknown`.
+- With no key, OpenCode Go is reported as `unknown` (`no OpenCode Go API key`). To store one on macOS, run this and paste the key at the prompt; don't paste it into a chat with your agent:
+
+  ```bash
+  security add-generic-password -U -a "$USER" -s opencode-go-api-key -w
+  ```
 
 ## antigravity
 
@@ -66,8 +72,9 @@ There is no reader yet. Cursor exposes plan usage only to an authenticated clien
 ## Adding a reader
 
 Write a function `read_<name>(now) -> SubscriptionUsage` in `mrouter/usage_sources.py` that returns windows with:
+- `name` (a short label shown in the usage table, such as `5h` or `weekly`)
 - `used_fraction` (0–1)
 - `window_seconds`
 - `resets_at` (epoch seconds)
 
-Register it in `_default_readers()`, and add a test with a fixture of made-up values. A subscription with several quota pools returns `{pool: SubscriptionUsage}` from one reader and lists its pools in `POOLS_OF`.
+Register it in `_default_readers()`, and add a test with a fixture of made-up values. A subscription with several quota pools returns `{pool: SubscriptionUsage}` from one reader, lists its pools in `POOLS_OF`, and says which pool each route draws from in `pool_of()` in `mrouter/routes.py`.

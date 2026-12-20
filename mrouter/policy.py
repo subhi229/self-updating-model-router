@@ -5,7 +5,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from .aa import EFFORTS, AAModel, effort_of, vendor_of
+from .aa import EFFORTS, AAModel, effort_of, exact_name, vendor_of
 from .pace import NEUTRAL_PACE, SubscriptionUsage, near_limit, subscription_pace
 from .routes import LEVELS, ModelEntry, Route, Routes, effort_value, options_for, pool_of, subscription_of
 from .scoring import TaskType, elo_range, task_score
@@ -109,12 +109,23 @@ def scored_names(m: ModelEntry, by_name: Dict[str, List[AAModel]]) -> set:
     return {n for n, d in dates.items() if d == max(dates.values())}
 
 
+def _own_rows(m: ModelEntry, names: set, aa_models: List[AAModel]) -> List[AAModel]:
+    """The AA rows for model `m` among those under `names`. One AA name can stand for two models ("Qwen4 Max" and
+    "Qwen4" both normalize to "qwen4"): where a name's rows carry several model names and the model's own is one
+    of them, only those rows score it. Rows under another of its names ("Tencent Hy4" for "Hy4") are all its own."""
+    rows = [a for a in aa_models if a.base_name in names]
+    mine, spelt = exact_name(m.name), {}
+    for a in rows:
+        spelt.setdefault(a.base_name, set()).add(exact_name(a.name))
+    shared = {n for n, s in spelt.items() if len(s) > 1 and mine in s}
+    return [a for a in rows if a.base_name not in shared or exact_name(a.name) == mine]
+
+
 def match_aa(routes: Routes, aa_models: List[AAModel]) -> Dict[str, AAModel]:
     by_name = rows_by_name(aa_models)
     out: Dict[str, AAModel] = {}
     for m in routes.models:
-        names = scored_names(m, by_name)
-        rows = [a for a in aa_models if a.base_name in names]
+        rows = _own_rows(m, scored_names(m, by_name), aa_models)
         if rows:
             out[m.key] = max(rows, key=lambda a: (a.intelligence is not None, a.intelligence or 0.0))
     return out
@@ -175,9 +186,8 @@ def match_efforts(routes: Routes, aa_models: List[AAModel]) -> Dict[str, Dict[st
     out: Dict[str, Dict[str, AAModel]] = {}
     for m in routes.models:
         by: Dict[str, AAModel] = {}
-        names = scored_names(m, by_name)
-        for a in aa_models:
-            effort = effort_of(a.name) if a.base_name in names else None
+        for a in _own_rows(m, scored_names(m, by_name), aa_models):
+            effort = effort_of(a.name)
             if effort and (effort not in by or rank(a) > rank(by[effort])):
                 by[effort] = a
         if len(by) >= 2:
@@ -455,14 +465,15 @@ def council_difficulty(difficulty: str) -> str:
 def council(task: TaskType, candidates: List[Candidate], usage: Dict[str, SubscriptionUsage], now: float, env: str,
             vendors: Sequence[str] = ("anthropic", "openai", "google"), *,
             exclude_subscriptions: Sequence[str] = (), difficulty: str = "hard") -> Tuple[List[Pick], List[str]]:
-    """Top scorer per vendor, scored at the council's effort (one lower where a route would send more). Below critical: high effort, premium dropped; pass
+    """Top scorer per vendor, scored at the council's effort (one lower where a route would send more), members
+    clear of their usage limit first. Below critical: high effort, premium dropped; pass
     `eligible(task, "hard", ...)`. At critical: xhigh effort, premium allowed; pass `eligible(task, "critical", ...)`.
     Use the same exclusions."""
     run_at = council_difficulty(difficulty)
     critical = run_at == "critical"
     routed = _route_ranked([c for c in candidates if critical or not c.model.premium], run_at, None, env, usage,
                            now, exclude_subscriptions, fixed=True)
-    ranked = sorted(routed, key=lambda r: (-r.scored.score, r.pace, r.idx))
+    ranked = sorted(routed, key=lambda r: (r.near, -r.scored.score, r.pace, r.idx))
     chosen: List[_Routed] = []
     for v in vendors:
         best = next((r for r in ranked if r.cand.model.vendor == v), None)
@@ -474,7 +485,13 @@ def council(task: TaskType, candidates: List[Candidate], usage: Dict[str, Subscr
         if r.cand.model.vendor not in {x.cand.model.vendor for x in chosen}:
             chosen.append(r)
     warnings = [] if len(chosen) >= COUNCIL_SIZE else ["council has fewer than 3 vendors"]
-    return [_to_pick(r, f"top {r.cand.model.vendor} score") for r in chosen], warnings
+    warnings += [f"{r.cand.model.name} is near its usage limit on {r.sub}" for r in chosen if r.near]
+
+    def why(r: _Routed) -> str:
+        vendor = r.cand.model.vendor
+        top = max(x.scored.score for x in routed if x.cand.model.vendor == vendor)
+        return f"top {vendor} score" + ("" if r.scored.score >= top else " clear of its usage limit")
+    return [_to_pick(r, why(r)) for r in chosen], warnings
 
 
 def _unavailable_reason(model: ModelEntry, env: str) -> str:
