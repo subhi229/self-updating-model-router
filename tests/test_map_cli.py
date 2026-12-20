@@ -55,7 +55,7 @@ def capabilities(*providers):
 
 
 HELIUM = capabilities(
-    provider("cursor", [offer("gemini-helium", "Gemini Helium", opt("contextWindow", "300k", "1m"),
+    provider("cursor", [offer("gemini-helium", "Gemini Helium", dict(opt("contextWindow", "300k", "1m"), default="1m"),
                               opt("reasoning_effort", "minimal", "low", "medium", "high", "xhigh"))]),
     provider("antigravity", [offer("gemini-helium", "Gemini Helium"),
                              offer("gemini-helium-contributor", "Gemini Helium")]),
@@ -197,10 +197,26 @@ class MapCliTest(unittest.TestCase):
     def test_newer_version_under_a_models_only_route_takes_over_the_entry(self):
         out = self.map(QWEN)
         m = self.entry("qwen3.8-flash")
-        self.assertEqual((m["name"], m["aa_names"]), ("Qwen3.8 Flash 1214", ["qwen3.8 flash 1214"]))
+        self.assertEqual((m["name"], m["aa_names"]),
+                         ("Qwen3.8 Flash 1214", ["qwen3.8 flash", "qwen3.8 flash next", "qwen3.8 flash 1214"]))
         self.assertEqual([(r["model"], r["status"]) for r in m["routes"]], [("opencode-go/qwen3.8-flash", "ok")])
         self.assertIsNone(self.entry("qwen3.8-flash-1214"))
         self.assertIn("Qwen3.8 Flash is now Qwen3.8 Flash 1214", out)
+
+    def test_entry_scored_by_its_newest_aa_name(self):
+        path = self.root / "data" / "aa-latest.json"
+        aa = json.loads(path.read_text())
+        for r in aa["data"]:
+            if r["name"] == "Qwen3.8-Flash-Next":
+                r["evaluations"]["artificial_analysis_intelligence_index"] = 99.0  # the old version scored higher
+        path.write_text(json.dumps(aa))
+        self.map(QWEN)
+        sys.path.insert(0, str(MR))
+        from mrouter.aa import parse_models
+        from mrouter.policy import match_aa
+        from mrouter.routes import load_routes
+        best = match_aa(load_routes(self.root / "routes.json"), parse_models(aa))["qwen3.8-flash"]
+        self.assertEqual(best.name, "Qwen3.8 Flash 1214 (High)")
 
     def test_relabelled_route_of_a_model_with_other_routes_is_left_alone(self):
         before = self.entry("gpt-6.3-astra")
@@ -264,14 +280,83 @@ class MapCliTest(unittest.TestCase):
         self.assertEqual(self.entry("kimi-k4")["vendor"], "moonshot")
 
     def test_catalogued_model_gains_its_aa_name(self):
-        self.add_rows(row("Qwen3.8 Max (High)", "Alibaba", "2026-12-18", 45.0))
-        self.assertIn("Qwen3.8 Max", self.run_setup("new").stdout.splitlines())
+        """Even an older AA listing: Qwen3.8 Max had no AA name, and AA lists it now."""
+        self.add_rows(row("Qwen3.8 Max (High)", "Alibaba", "2026-10-01", 45.0))
         out = self.map(capabilities(provider("cursor", [offer("qwen3.8-max", "Qwen3.8 Max")])))
         m = self.entry("qwen3.8-max")
         self.assertEqual(m["aa_names"], ["qwen3.8"])  # AA's name without its trailing "Max", as for every entry
         self.assertEqual(sorted(r["provider"] for r in m["routes"]), ["cursor", "opencode"])
-        self.assertNotIn("Qwen3.8 Max", self.run_setup("new").stdout.splitlines())
-        self.assertIn("Qwen3.8 Max", out)
+        self.assertIn("Qwen3.8 Max now matches", out)
+
+    def test_alias_names_match_offers(self):
+        """Hy4's AA name is "Tencent Hy4"."""
+        self.map(capabilities(provider("cursor", [offer("tencent-hy4", "Tencent Hy4")])))
+        self.assertEqual([r["provider"] for r in self.entry("hy4")["routes"]].count("cursor"), 1)
+
+    def test_relabel_never_goes_back_or_across_families(self):
+        self.add_rows(row("Qwen3.8 Flash 1017 (High)", "Alibaba", "2026-10-17", 30.0))
+        out = self.map(capabilities(
+            provider("opencode", [offer("opencode-go/qwen3.8-flash", "Qwen3.8 Flash 1017", opt("variant", "low", "high"))]),
+            provider("claudeAgent", [offer("claude-opus-5", "Claude Fable 5.3", opt("effort", "low", "high"))])))
+        self.assertEqual(self.entry("qwen3.8-flash")["name"], "Qwen3.8 Flash")
+        self.assertEqual((self.entry("opus-5")["name"], self.entry("opus-5")["premium"]), ("Claude Opus 5", False))
+        self.assertEqual(out.count("not changed"), 2)
+
+    def test_relabel_keeps_old_names_and_settles_in_one_run(self):
+        path = self.root / "data" / "aa-latest.json"
+        aa = json.loads(path.read_text())
+        for r in aa["data"]:
+            if r["name"] == "Qwen3.8-Flash-Next":
+                r["release_date"] = "2026-12-01"
+        aa["data"] += [row("Qwen3.8 Flash (High)", "Alibaba", "2026-09-01", 30.0)]
+        path.write_text(json.dumps(aa))
+        caps = capabilities(
+            provider("opencode", [offer("opencode-go/qwen3.8-flash", "Qwen3.8 Flash 1214", opt("variant", "low", "high"))]),
+            provider("cursor", [offer("qwen3.8-flash", "Qwen3.8 Flash"), offer("qwen3.8-flash-next", "Qwen3.8 Flash Next")]))
+        self.map(caps)
+        m = self.entry("qwen3.8-flash")
+        self.assertEqual(m["aa_names"], ["qwen3.8 flash", "qwen3.8 flash next", "qwen3.8 flash 1214"])
+        self.assertEqual([r["provider"] for r in m["routes"]], ["opencode"])  # cursor serves older versions
+        after = (self.root / "routes.json").read_text()
+        self.assertIn("nothing to add", self.map(caps))
+        self.assertEqual((self.root / "routes.json").read_text(), after)
+
+    def test_effort_option_known_on_the_same_provider_first(self):
+        self.map(capabilities(provider("codex", [offer("gpt-6.4-astra", "GPT-6.4 Astra", opt("variant", "low", "high"),
+                                                       opt("reasoningEffort", "low", "high"))])))
+        self.assertEqual(self.route("gpt-6.4-astra", "codex")["effort_option"], "reasoningEffort")
+
+    def test_label_naming_a_variant_beats_a_matching_id(self):
+        self.map(capabilities(provider("cursor", [offer("gemini-helium", "Gemini Helium (Lite)")])))
+        self.assertIsNone(self.entry("gemini-helium"))
+
+    def test_context_from_the_default_window(self):
+        caps = opt("contextWindow", "128k", "256k")
+        self.map(capabilities(provider("cursor", [offer("gemini-helium", "Gemini Helium", caps)])))
+        self.assertEqual(self.entry("gemini-helium")["context_tokens"], 128000)
+
+    def test_no_route_with_a_smaller_window_than_the_model_needs(self):
+        out = self.map(capabilities(provider("cursor", [offer("gemini-4-argon", "Gemini 4 Argon", opt("contextWindow", "32k"))])))
+        self.assertNotIn("cursor", [r["provider"] for r in self.entry("gemini-4-argon")["routes"]])
+        self.assertIn("skipped cursor gemini-4-argon", out)
+
+    def test_opencode_pay_as_you_go_ids_never_routed_anywhere(self):
+        self.map(capabilities(provider("cursor", [offer("opencode/gemini-helium", "Gemini Helium")])))
+        self.assertIsNone(self.entry("gemini-helium"))
+
+    def test_rows_without_a_creator(self):
+        path = self.root / "data" / "aa-latest.json"
+        aa = json.loads(path.read_text())
+        for r in aa["data"]:
+            if r["name"].startswith("Gemini 4 Argon"):
+                r["model_creator"] = {"name": ""}
+        aa["data"] += [dict(row("Mystery 1", "x", "2026-12-12", 40.0), model_creator={"name": None}),
+                       dict(row("Mystery 2", "x", "2026-12-12", 40.0), model_creator={"name": ""})]
+        path.write_text(json.dumps(aa))
+        r = self.run_setup("new")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Mystery 1", r.stdout)
+        self.assertNotIn("Mystery 2", r.stdout)
 
     def test_contributor_label_is_never_routed(self):
         self.map(capabilities(provider("cursor", [offer("gemini-helium", "Gemini Helium (Contributor)")])))
@@ -301,13 +386,11 @@ class MapCliTest(unittest.TestCase):
         self.assertIsNone(self.entry("gemini-helium"))
         self.assertIsNone(self.entry("qwen4.2-max"))
 
-    def test_context_window_caps_the_new_entry(self):
-        self.map(capabilities(provider("cursor", [offer("gemini-helium", "Gemini Helium", opt("contextWindow", "128k", "256k"))])))
-        self.assertEqual(self.entry("gemini-helium")["context_tokens"], 256000)
-
     def test_malformed_offers_are_ignored(self):
-        bad = capabilities(provider("cursor", [None, {"id": 5}, "x", {"id": "gemini-helium", "label": "Gemini Helium",
-                                                                        "options": [None, {"values": ["high"]}, "y"]}]))
+        bad = [capabilities(provider("cursor", [None, {"id": 5}, "x", {"id": "gemini-helium", "label": "Gemini Helium",
+                                                                         "options": [None, {"values": ["high"]}, "y",
+                                                                                     opt("contextWindow", "1" * 400)]}])),
+               {"providers": [{"providerInstanceId": [], "models": []}]}]
         self.map(bad, FABLE)
         self.assertIsNotNone(self.entry("claude-fable-5.3"))
         self.assertIsNone(self.route("gemini-helium", "cursor")["effort_option"])

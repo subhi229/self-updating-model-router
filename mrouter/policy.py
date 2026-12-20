@@ -92,10 +92,26 @@ def _usage_of(usage: Dict[str, SubscriptionUsage], route: Route, now: float) -> 
     return subscription_pace(u, now), u.status, near_limit(u, now), note
 
 
+def rows_by_name(aa_models: List[AAModel]) -> Dict[str, List[AAModel]]:
+    out: Dict[str, List[AAModel]] = {}
+    for a in aa_models:
+        out.setdefault(a.base_name, []).append(a)
+    return out
+
+
+def scored_names(m: ModelEntry, by_name: Dict[str, List[AAModel]]) -> set:
+    """The AA names a catalogued model is scored under: its newest. A provider that updates a model in place serves
+    the newest version under the same id; the older names stay in `aa_names` so they don't count as new models."""
+    dates = {n: max(a.release_date for a in by_name[n]) for n in m.aa_names if by_name.get(n)}
+    return {n for n, d in dates.items() if d == max(dates.values())}
+
+
 def match_aa(routes: Routes, aa_models: List[AAModel]) -> Dict[str, AAModel]:
+    by_name = rows_by_name(aa_models)
     out: Dict[str, AAModel] = {}
     for m in routes.models:
-        rows = [a for a in aa_models if a.base_name in m.aa_names]
+        names = scored_names(m, by_name)
+        rows = [a for a in aa_models if a.base_name in names]
         if rows:
             out[m.key] = max(rows, key=lambda a: (a.intelligence is not None, a.intelligence or 0.0))
     return out
@@ -110,7 +126,7 @@ def creator_vendors(routes: Routes, aa_by_key: Dict[str, AAModel]) -> Dict[str, 
     """AA creator names to routes.json vendors, learnt from the catalogued models AA lists, so a creator AA renames
     keeps its vendor."""
     entries = {m.key: m for m in routes.models}
-    return {a.creator.lower(): entries[k].vendor.lower() for k, a in aa_by_key.items()}
+    return {a.creator.lower(): entries[k].vendor.lower() for k, a in aa_by_key.items() if a.creator}
 
 
 def _days_before(day: str, days: int) -> str:
@@ -129,7 +145,7 @@ def new_models(routes: Routes, aa_models: List[AAModel], aa_by_key: Dict[str, AA
     known = {n for m in routes.models for n in m.aa_names}
 
     def vendor(a: AAModel) -> str:
-        return learnt.get(a.creator.lower()) or vendor_of(a.creator)
+        return learnt.get((a.creator or "").lower()) or vendor_of(a.creator)
 
     newest: Dict[str, str] = {}
     for a in aa_by_key.values():
@@ -152,11 +168,13 @@ def match_efforts(routes: Routes, aa_models: List[AAModel]) -> Dict[str, Dict[st
     def rank(a: AAModel) -> Tuple[bool, float]:
         return a.intelligence is not None, a.intelligence or 0.0
 
+    by_name = rows_by_name(aa_models)
     out: Dict[str, Dict[str, AAModel]] = {}
     for m in routes.models:
         by: Dict[str, AAModel] = {}
+        names = scored_names(m, by_name)
         for a in aa_models:
-            effort = effort_of(a.name) if a.base_name in m.aa_names else None
+            effort = effort_of(a.name) if a.base_name in names else None
             if effort and (effort not in by or rank(a) > rank(by[effort])):
                 by[effort] = a
         if len(by) >= 2:

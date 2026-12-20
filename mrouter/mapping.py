@@ -1,19 +1,20 @@
 """Add the routes T3 Code offers for new models: read `orchestrator_capabilities` results and add each offer whose
 name matches a new Artificial Analysis model (a new entry) or a catalogued one (a new route). It never changes or
-removes existing routes, and every added route starts unchecked until a ping marks it. The one change to an existing
-entry: a model whose only route is now labelled as a newer version becomes that version."""
+removes existing routes, and every added route starts unchecked until a ping marks it. Two changes to existing
+entries: a model AA now lists under its own name gets that AA name, and a model whose routes are all labelled as a
+newer version of it takes that version's name, keeping its older AA names (it is scored by the newest)."""
 from __future__ import annotations
 
 import re
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .aa import _TRAILING, AAModel, display_name, vendor_of
-from .policy import creator_vendors, match_aa, new_models
+from .policy import creator_vendors, match_aa, new_models, rows_by_name, scored_names
 from .routes import _SUBSCRIPTIONS, LEVELS, ModelEntry, Route, Routes
 
 PIN_OFF = ("ultracode", "fastMode")  # modes the never-route rules keep off: sent as false whenever offered
 NEVER_VALUES = ("ultra", "ultrathink")
-EFFORT_ID = re.compile(r"effort|reason|think|variant", re.I)
+EFFORT_WORDS = ("effort", "reason", "think", "variant")  # in order of preference
 Offer = Dict[str, Any]
 
 
@@ -38,9 +39,13 @@ def forbidden(driver: str, model_id: str, label: str) -> bool:
     """Models the never-route rules exclude: Cursor Auto, Antigravity orchestrators, OpenCode models outside the
     OpenCode Go subscription (`opencode/` and other pay-as-you-go prefixes), free and contributor models."""
     text = (model_id + " " + label).lower()
-    return ("free" in re.split(r"[^a-z0-9]+", text) or "contributor" in text
+    return ("free" in re.split(r"[^a-z0-9]+", text) or "contributor" in text or model_id.startswith("opencode/")
             or model_id.startswith("gemini-pro-orchestrator") or (driver == "cursor" and model_id == "default")
             or (driver == "opencode" and not model_id.startswith("opencode-go/")))
+
+
+def _run_settings(words: str) -> bool:
+    return all(w in _TRAILING for w in re.findall(r"[a-z]+", words.lower()))
 
 
 def exact_name(name: str) -> str:
@@ -48,12 +53,15 @@ def exact_name(name: str) -> str:
     Fallback)") dropped. Other words stay, so "Gemini Helium (Lite)" and "Qwen4.2" don't match "Gemini Helium" and
     "Qwen4.2 Max"."""
     def group(m: "re.Match[str]") -> str:
-        return " " if all(w in _TRAILING for w in re.findall(r"[a-z]+", m.group(1))) else " %s " % m.group(1)
+        return " " if _run_settings(m.group(1)) else " %s " % m.group(1)
     return " ".join(re.sub(r"[-_,]", " ", re.sub(r"\(([^)]*)\)", group, name.lower())).split())
 
 
 def offer_names(model_id: str, label: str) -> List[str]:
-    """Names an offer may match, best first: its label, then its id ("claude-fable-5-2" also as "claude fable 5.2")."""
+    """Names an offer may match, best first: its label, then its id ("claude-fable-5-2" also as "claude fable 5.2").
+    A label naming a variant in parentheses ("Gemini Helium (Lite)") is the only name."""
+    if any(not _run_settings(g) for g in re.findall(r"\(([^)]*)\)", label)):
+        return [exact_name(label)]
     tail = model_id.rsplit("/", 1)[-1]
     names = [exact_name(label), exact_name(tail), exact_name(re.sub(r"(?<=\d)-(?=\d)", ".", tail))]
     return [n for i, n in enumerate(names) if n and n not in names[:i]]
@@ -71,12 +79,18 @@ def _levels(option: Dict[str, Any]) -> List[str]:
 
 
 def effort_option(options: List[Dict[str, Any]], known_ids: Iterable[str]) -> Optional[Dict[str, Any]]:
-    """The option that sets reasoning effort: one routes.json already uses as an effort option, else one named like
-    an effort setting. An option that merely shares level names (verbosity) is not it."""
+    """The option that sets reasoning effort: one the provider's routes in routes.json already use, else the one
+    named most like an effort setting. An option that merely shares level names (verbosity) is not it."""
     usable = [o for o in options if _levels(o)]
     known = set(known_ids)
-    return (next((o for o in usable if o["id"] in known), None)
-            or next((o for o in usable if EFFORT_ID.search(o["id"])), None))
+    for o in usable:
+        if o["id"] in known:
+            return o
+    for word in EFFORT_WORDS:
+        for o in usable:
+            if word in o["id"].lower():
+                return o
+    return None
 
 
 def effort_shape(option: Optional[Dict[str, Any]]) -> Tuple[Optional[str], Dict[str, str], str]:
@@ -94,17 +108,17 @@ def effort_shape(option: Optional[Dict[str, Any]]) -> Tuple[Optional[str], Dict[
 
 
 def _tokens(value: Any) -> Optional[int]:
-    m = re.fullmatch(r"(\d+(?:\.\d+)?)([km]?)", str(value).strip().lower())
+    m = re.fullmatch(r"(\d{1,9}(?:\.\d{1,3})?)([km]?)", str(value).strip().lower())
     return int(float(m.group(1)) * {"": 1, "k": 1000, "m": 1000000}[m.group(2)]) if m else None
 
 
 def context_window(options: List[Dict[str, Any]]) -> Optional[int]:
-    """The largest context window an offer's `contextWindow` option allows ("1m" is 1000000), if it has one."""
+    """The context window a route gets from an offer's `contextWindow` option ("1m" is 1000000): its default, which
+    is what runs when the option isn't sent, else the smallest it offers. None without the option."""
     for o in options:
         if o["id"] == "contextWindow" and isinstance(o.get("values"), list):
             sizes = [t for t in (_tokens(v) for v in o["values"]) if t]
-            if sizes:
-                return max(sizes)
+            return _tokens(o.get("default")) or (min(sizes) if sizes else None)
     return None
 
 
@@ -154,7 +168,7 @@ def _usable_offers(routes: Routes, docs: List[Any]) -> Dict[Tuple[str, str], Off
     out: Dict[Tuple[str, str], Offer] = {}
     for p in providers_in(docs):
         pid = p.get("providerInstanceId")
-        if p.get("canRunChildTask") is False or pid not in in_use or not (pid in _SUBSCRIPTIONS or pid in pooled):
+        if not isinstance(pid, str) or p.get("canRunChildTask") is False or pid not in in_use or not (pid in _SUBSCRIPTIONS or pid in pooled):
             continue
         driver = p.get("driverKind") or pid
         models = p.get("models")
@@ -167,53 +181,83 @@ def _usable_offers(routes: Routes, docs: List[Any]) -> Dict[Tuple[str, str], Off
     return out
 
 
+def _relabel_blocker(m: ModelEntry, seen: Dict[Tuple[str, str], AAModel], newest: str) -> Optional[str]:
+    """Why model `m` can't become the newer model its routes in `seen` are now labelled as, or None."""
+    models = {a.base_name: a for a in seen.values()}
+    a = next(iter(models.values()))
+    if len(models) > 1:
+        return "its routes are labelled as different models"
+    if family(display_name(a.name)) != family(m.name):
+        return "that is not a version of %s" % m.name
+    if a.release_date <= newest:
+        return "that is older than %s" % m.name
+    if not {(r.provider, r.model) for r in m.routes} <= set(seen):
+        return "%s's other routes may still serve it" % m.name
+    return None
+
+
 def map_offers(routes: Routes, aa_models: List[AAModel], docs: List[Any], day: str) -> Tuple[List[str], bool]:
     """Add the offers in `docs` to `routes` in place. Returns report lines and whether anything changed."""
     aa_by_key = match_aa(routes, aa_models)
     new = new_models(routes, aa_models, aa_by_key)
     learnt = creator_vendors(routes, aa_by_key)
+    by_name = rows_by_name(aa_models)
+    first_row: Dict[str, AAModel] = {}
+    for a in aa_models:
+        first_row.setdefault(exact_name(display_name(a.name)), a)
     lines: List[str] = []
     done = set()  # base names of new models now in the catalog
     explained = set()  # base names of new models a "skipped" or "not changed" line accounts for
     changed = False
 
-    # A catalogued model under the name AA now lists (it had no AA name yet, or another one).
-    entries = {exact_name(m.name): m for m in routes.models}
-    for a in new:
-        m = entries.get(exact_name(display_name(a.name)))
-        if m is not None:
+    # A catalogued model under a name AA lists that its aa_names lack: one with no AA name yet, or a new one.
+    known = {n for m in routes.models for n in m.aa_names}
+    new_names = {a.base_name for a in new}
+    for m in routes.models:
+        a = first_row.get(exact_name(m.name))
+        if a is not None and a.base_name not in known and (m.key not in aa_by_key or a.base_name in new_names):
             m.aa_names.append(a.base_name)
+            known.add(a.base_name)
             done.add(a.base_name)
             changed = True
             lines.append("%s now matches Artificial Analysis's %s" % (m.name, display_name(a.name)))
-    targets: Dict[str, Any] = dict(entries)
-    for a in new:
-        targets.setdefault(exact_name(display_name(a.name)), a)
 
     offers = _usable_offers(routes, docs)
     owner = {(r.provider, r.model): m for m in routes.models for r in m.routes}
 
-    # A catalogued model id now labelled as a newer model: its provider updated the model in place.
-    relabelled: Dict[str, Tuple[ModelEntry, AAModel, set]] = {}
+    # A catalogued model id now labelled as a newer version of the model: its provider updated the model in place.
+    pending = {exact_name(display_name(a.name)): a for a in new if a.base_name not in done}
+    claims: Dict[str, Tuple[ModelEntry, Dict[Tuple[str, str], AAModel]]] = {}
     for (pid, mid), o in offers.items():
-        m, a = owner.get((pid, mid)), targets.get(exact_name(o["label"]))
-        if m is not None and isinstance(a, AAModel) and a.base_name not in done:
-            relabelled.setdefault(m.key, (m, a, set()))[2].add((pid, mid))
-    for m, a, seen in relabelled.values():
+        m, a = owner.get((pid, mid)), pending.get(exact_name(o["label"]))
+        if m is not None and a is not None:
+            claims.setdefault(m.key, (m, {}))[1][(pid, mid)] = a
+    for m, seen in claims.values():
         ids = ", ".join("%s %s" % x for x in sorted(seen))
-        if a.base_name in done:
-            continue
-        if {(r.provider, r.model) for r in m.routes} <= seen:
+        names = scored_names(m, by_name)
+        newest = max((max(a.release_date for a in by_name[n]) for n in names), default="")
+        a = next(iter(seen.values()))
+        why = "another model took it" if a.base_name in done else _relabel_blocker(m, seen, newest)
+        if why is None:
             lines.append("%s is now %s (%s is labelled that)" % (m.name, display_name(a.name), ids))
-            m.name, m.aa_names = display_name(a.name), [a.base_name]
-            targets[exact_name(m.name)] = m
+            m.name = display_name(a.name)
+            m.aa_names.append(a.base_name)
             done.add(a.base_name)
             changed = True
         else:
-            lines.append("not changed: %s is labelled %s, but %s's other routes may still serve %s"
-                         % (ids, display_name(a.name), m.name, m.name))
-            explained.add(a.base_name)
+            labels = sorted({display_name(x.name) for x in seen.values()})
+            lines.append("not changed: %s is labelled %s; %s" % (ids, " and ".join(labels), why))
+            explained.update(x.base_name for x in seen.values())
 
+    # Offers for new models (new entries) and for catalogued ones on providers that lack them (new routes).
+    full_names = set(first_row)
+    targets: Dict[str, Any] = {}
+    for m in routes.models:
+        for n in [exact_name(m.name)] + sorted(n for n in scored_names(m, by_name) if n in full_names):
+            targets.setdefault(n, m)
+    for a in new:
+        if a.base_name not in done:
+            targets.setdefault(exact_name(display_name(a.name)), a)
     groups: Dict[int, Tuple[Any, Dict[str, List[Tuple[str, Offer]]]]] = {}
     for (pid, mid), o in offers.items():
         if (pid, mid) in owner:
@@ -222,10 +266,12 @@ def map_offers(routes: Routes, aa_models: List[AAModel], docs: List[Any], day: s
         if hit is not None:
             groups.setdefault(id(hit), (hit, {}))[1].setdefault(pid, []).append((mid, o))
 
-    known_ids = {r.effort_option for m in routes.models for r in m.routes if r.effort_option}
+    effort_ids: Dict[str, set] = {}
     pools: Dict[str, str] = {}
     for m in routes.models:
         for r in m.routes:
+            if r.effort_option:
+                effort_ids.setdefault(r.provider, set()).add(r.effort_option)
             if r.pool:
                 pools.setdefault(r.provider, r.pool)
     for target, by_provider in groups.values():
@@ -236,21 +282,26 @@ def map_offers(routes: Routes, aa_models: List[AAModel], docs: List[Any], day: s
         for pid, group in by_provider.items():
             if not is_new and any(r.provider == pid for r in target.routes):
                 continue  # this provider already routes the model under another id
-            route = make_route(pid, group[0][1], pools.get(pid, ""), day, known_ids) if len(group) == 1 else None
-            if route is not None:
-                added.append(route)
-                windows += [w for w in [context_window(_options(group[0][1]))] if w]
-                continue
+            mid, o = group[0]
+            window = context_window(_options(o))
+            route = make_route(pid, o, pools.get(pid, ""), day, effort_ids.get(pid, ()))
             if len(group) > 1:
                 lines.append("skipped %s: %d offers for %s (%s)" % (pid, len(group), name, ", ".join(g[0] for g in group)))
+            elif route is None:
+                lines.append("skipped %s %s: it defaults to a never-route setting" % (pid, mid))
+            elif not is_new and window and window < target.context_tokens:
+                lines.append("skipped %s %s: its context window (%d tokens) is smaller than %s's (%d)"
+                             % (pid, mid, window, name, target.context_tokens))
             else:
-                lines.append("skipped %s %s: it defaults to a never-route setting" % (pid, group[0][0]))
+                added.append(route)
+                windows += [window] if window else []
+                continue
             if is_new:
                 explained.add(target.base_name)
         if not added:
             continue
         if is_new:
-            vendor = learnt.get(target.creator.lower()) or vendor_of(target.creator)
+            vendor = learnt.get((target.creator or "").lower()) or vendor_of(target.creator)
             entry = new_entry(routes, aa_by_key, target, vendor, min(windows) if windows else None)
             if entry is None:
                 continue
