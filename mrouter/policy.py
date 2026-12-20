@@ -100,9 +100,12 @@ def rows_by_name(aa_models: List[AAModel]) -> Dict[str, List[AAModel]]:
 
 
 def scored_names(m: ModelEntry, by_name: Dict[str, List[AAModel]]) -> set:
-    """The AA names a catalogued model is scored under: its newest. A provider that updates a model in place serves
-    the newest version under the same id; the older names stay in `aa_names` so they don't count as new models."""
-    dates = {n: max(a.release_date for a in by_name[n]) for n in m.aa_names if by_name.get(n)}
+    """The AA names a catalogued model is scored under: its newest one AA has scored (any, if none is scored). A
+    provider that updates a model in place serves the newest version under the same id; the older names stay in
+    `aa_names` so they don't count as new models."""
+    rows = {n: by_name[n] for n in m.aa_names if by_name.get(n)}
+    scored = {n: r for n, r in rows.items() if any(a.intelligence is not None for a in r)} or rows
+    dates = {n: max(a.release_date for a in r) for n, r in scored.items()}
     return {n for n, d in dates.items() if d == max(dates.values())}
 
 
@@ -132,7 +135,7 @@ def creator_vendors(routes: Routes, aa_by_key: Dict[str, AAModel]) -> Dict[str, 
 def _days_before(day: str, days: int) -> str:
     try:
         return (date.fromisoformat(day) - timedelta(days=days)).isoformat()
-    except ValueError:
+    except (ValueError, OverflowError):
         return day
 
 

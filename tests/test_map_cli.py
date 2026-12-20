@@ -395,6 +395,66 @@ class MapCliTest(unittest.TestCase):
         self.assertIsNotNone(self.entry("claude-fable-5.3"))
         self.assertIsNone(self.route("gemini-helium", "cursor")["effort_option"])
 
+    def edit_aa(self, change):
+        path = self.root / "data" / "aa-latest.json"
+        aa = json.loads(path.read_text())
+        change(aa)
+        path.write_text(json.dumps(aa))
+        return aa
+
+    def test_max_and_base_models_stay_apart_across_runs(self):
+        """AA's names "Qwen4.2 Max" and "Qwen4.2" normalize alike."""
+        self.add_rows(row("Qwen4.2 Max (High)", "Alibaba", "2026-12-12", 47.0),
+                      row("Qwen4.2 (High)", "Alibaba", "2026-12-12", 34.0))
+        caps = capabilities(provider("opencode", [offer("opencode-go/qwen4.2-max", "Qwen4.2 Max", opt("variant", "low", "high"))]),
+                            provider("cursor", [offer("qwen4.2", "Qwen4.2")]))
+        self.map(caps)
+        self.assertEqual([r["provider"] for r in self.entry("qwen4.2-max")["routes"]], ["opencode"])
+        self.assertIn("nothing to add", self.map(caps))
+        self.assertEqual([r["provider"] for r in self.entry("qwen4.2-max")["routes"]], ["opencode"])
+
+    def test_unscored_newer_name_keeps_the_scored_one(self):
+        aa = self.edit_aa(lambda aa: aa["data"].append(dict(row("Hy4 (High)", "Tencent", "2026-12-18", 0.0),
+                                                            evaluations={"artificial_analysis_intelligence_index": None})))
+        sys.path.insert(0, str(MR))
+        from mrouter.aa import parse_models
+        from mrouter.policy import match_aa
+        from mrouter.routes import load_routes
+        best = match_aa(load_routes(self.root / "routes.json"), parse_models(aa))["hy4"]
+        self.assertEqual(best.name, "Tencent Hy4 (High)")
+
+    def test_vendors_first_aa_name_and_new_model_in_one_run(self):
+        def only_two_alibaba_rows(aa):
+            aa["data"] = [r for r in aa["data"] if r["model_creator"]["name"] not in ("Alibaba", "Qwen")]
+            aa["data"] += [row("Qwen3.8 Max (High)", "Alibaba", "2026-12-01", 45.0)]
+        self.edit_aa(only_two_alibaba_rows)  # no catalogued Alibaba model has an AA name yet
+        self.add_rows(row("Qwen4.1 Plus (Max)", "Alibaba", "2026-12-10", 41.0))
+        self.assertIn("Qwen4.1 Plus", self.run_setup("new").stdout.splitlines())
+        self.map(QWEN)
+        self.assertIsNotNone(self.entry("qwen4.1-plus"))
+
+    def test_relabel_needs_release_dates(self):
+        def undate_next(aa):
+            for r in aa["data"]:
+                if r["name"] == "Qwen3.8-Flash-Next":
+                    r["release_date"] = None
+            aa["data"].append(row("Qwen3.8 Flash 1017 (High)", "Alibaba", "2026-10-17", 30.0))
+        self.edit_aa(undate_next)
+        out = self.map(capabilities(provider("opencode", [offer("opencode-go/qwen3.8-flash", "Qwen3.8 Flash 1017",
+                                                                opt("variant", "low", "high"))])))
+        self.assertEqual(self.entry("qwen3.8-flash")["name"], "Qwen3.8 Flash")
+        self.assertIn("not changed", out)
+
+    def test_placeholder_release_date(self):
+        def placeholder(aa):  # on every catalogued Alibaba model, so it is the vendor's newest date
+            for r in aa["data"]:
+                if r["model_creator"]["name"] == "Alibaba" and r not in NEW_ROWS:
+                    r["release_date"] = "0001-01-01"
+        self.edit_aa(placeholder)
+        self.assertEqual(self.run_setup("new").returncode, 0)
+        self.map(QWEN)
+        self.map(QWEN)
+
     def test_second_run_changes_nothing_and_backs_up_once(self):
         self.map(HELIUM, FABLE, QWEN, *GPT)
         after = (self.root / "routes.json").read_text()

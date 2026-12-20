@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from mrouter.aa import display_name, find_api_key, parse_models  # noqa: E402
-from mrouter.mapping import map_offers  # noqa: E402
+from mrouter.mapping import learn_aa_names, map_offers  # noqa: E402
 from mrouter.policy import match_aa, new_models  # noqa: E402
 from mrouter.routes import effort_value, load_routes, options_for, save_routes  # noqa: E402
 from mrouter.usage_sources import POOLS  # noqa: E402
@@ -100,6 +100,7 @@ def _aa_models(root: Path):
 def cmd_new(root: Path) -> int:
     _, routes = _routes(root)
     models = _aa_models(root)
+    learn_aa_names(routes, models)  # as map does first, in memory only
     for a in new_models(routes, models, match_aa(routes, models)):
         print(display_name(a.name))
     return 0

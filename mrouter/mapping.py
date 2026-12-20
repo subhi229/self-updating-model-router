@@ -189,38 +189,42 @@ def _relabel_blocker(m: ModelEntry, seen: Dict[Tuple[str, str], AAModel], newest
         return "its routes are labelled as different models"
     if family(display_name(a.name)) != family(m.name):
         return "that is not a version of %s" % m.name
-    if a.release_date <= newest:
-        return "that is older than %s" % m.name
+    if not (a.release_date and newest and a.release_date > newest):
+        return "Artificial Analysis doesn't date it after %s" % m.name
     if not {(r.provider, r.model) for r in m.routes} <= set(seen):
         return "%s's other routes may still serve it" % m.name
     return None
 
 
-def map_offers(routes: Routes, aa_models: List[AAModel], docs: List[Any], day: str) -> Tuple[List[str], bool]:
-    """Add the offers in `docs` to `routes` in place. Returns report lines and whether anything changed."""
+def learn_aa_names(routes: Routes, aa_models: List[AAModel]) -> List[str]:
+    """Give a catalogued model the AA name AA lists it under when its aa_names lack it: a model with no AA name yet,
+    or one AA lists anew. Changes `routes` in place; returns report lines."""
     aa_by_key = match_aa(routes, aa_models)
-    new = new_models(routes, aa_models, aa_by_key)
-    learnt = creator_vendors(routes, aa_by_key)
-    by_name = rows_by_name(aa_models)
+    new_names = {a.base_name for a in new_models(routes, aa_models, aa_by_key)}
+    known = {n for m in routes.models for n in m.aa_names}
     first_row: Dict[str, AAModel] = {}
     for a in aa_models:
         first_row.setdefault(exact_name(display_name(a.name)), a)
-    lines: List[str] = []
-    done = set()  # base names of new models now in the catalog
-    explained = set()  # base names of new models a "skipped" or "not changed" line accounts for
-    changed = False
-
-    # A catalogued model under a name AA lists that its aa_names lack: one with no AA name yet, or a new one.
-    known = {n for m in routes.models for n in m.aa_names}
-    new_names = {a.base_name for a in new}
+    lines = []
     for m in routes.models:
         a = first_row.get(exact_name(m.name))
         if a is not None and a.base_name not in known and (m.key not in aa_by_key or a.base_name in new_names):
             m.aa_names.append(a.base_name)
             known.add(a.base_name)
-            done.add(a.base_name)
-            changed = True
             lines.append("%s now matches Artificial Analysis's %s" % (m.name, display_name(a.name)))
+    return lines
+
+
+def map_offers(routes: Routes, aa_models: List[AAModel], docs: List[Any], day: str) -> Tuple[List[str], bool]:
+    """Add the offers in `docs` to `routes` in place. Returns report lines and whether anything changed."""
+    lines = learn_aa_names(routes, aa_models)  # first, so a vendor's first AA match sets its baseline for new models
+    changed = bool(lines)
+    aa_by_key = match_aa(routes, aa_models)
+    new = new_models(routes, aa_models, aa_by_key)
+    learnt = creator_vendors(routes, aa_by_key)
+    by_name = rows_by_name(aa_models)
+    done = set()  # base names of new models now in the catalog
+    explained = set()  # base names of new models a "skipped" or "not changed" line accounts for
 
     offers = _usable_offers(routes, docs)
     owner = {(r.provider, r.model): m for m in routes.models for r in m.routes}
@@ -234,8 +238,7 @@ def map_offers(routes: Routes, aa_models: List[AAModel], docs: List[Any], day: s
             claims.setdefault(m.key, (m, {}))[1][(pid, mid)] = a
     for m, seen in claims.values():
         ids = ", ".join("%s %s" % x for x in sorted(seen))
-        names = scored_names(m, by_name)
-        newest = max((max(a.release_date for a in by_name[n]) for n in names), default="")
+        newest = max((a.release_date for n in m.aa_names for a in by_name.get(n, [])), default="")
         a = next(iter(seen.values()))
         why = "another model took it" if a.base_name in done else _relabel_blocker(m, seen, newest)
         if why is None:
@@ -249,11 +252,15 @@ def map_offers(routes: Routes, aa_models: List[AAModel], docs: List[Any], day: s
             lines.append("not changed: %s is labelled %s; %s" % (ids, " and ".join(labels), why))
             explained.update(x.base_name for x in seen.values())
 
-    # Offers for new models (new entries) and for catalogued ones on providers that lack them (new routes).
-    full_names = set(first_row)
+    # Offers for new models (new entries) and for catalogued ones on providers that lack them (new routes). An entry
+    # matches its own name and its current AA names, unless an AA name stands for two models ("Qwen4.2 Max" and
+    # "Qwen4.2" both normalize to "qwen4.2").
+    shown: Dict[str, set] = {}
+    for a in aa_models:
+        shown.setdefault(a.base_name, set()).add(exact_name(display_name(a.name)))
     targets: Dict[str, Any] = {}
     for m in routes.models:
-        for n in [exact_name(m.name)] + sorted(n for n in scored_names(m, by_name) if n in full_names):
+        for n in [exact_name(m.name)] + sorted(n for n in scored_names(m, by_name) if shown.get(n) == {n}):
             targets.setdefault(n, m)
     for a in new:
         if a.base_name not in done:
