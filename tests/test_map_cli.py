@@ -1,0 +1,273 @@
+"""setup_router.py new and map: list the models AA has that routes.json lacks, and add the routes T3 offers for them."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+MR = Path(__file__).resolve().parent.parent
+FIXTURES = MR / "tests" / "fixtures"
+DAY = "2026-12-20"
+
+
+def row(name, creator, day, score):
+    return {"id": "id-" + name, "name": name, "slug": name.lower().replace(" ", "-"), "release_date": day,
+            "model_creator": {"name": creator}, "evaluations": {"artificial_analysis_intelligence_index": score}}
+
+
+# Models AA lists that the fixture catalog lacks, each released after its vendor's newest catalogued model.
+NEW_ROWS = [
+    row("Gemini Helium (High)", "Google", "2026-12-18", 55.0),
+    row("Claude Fable 5.3 (Max)", "Anthropic", "2026-12-15", 63.0),
+    row("Qwen4.1 Plus (Max)", "Alibaba", "2026-12-10", 41.0),
+    row("GPT-6.4 Astra (High)", "OpenAI", "2026-12-11", 60.0),
+    row("Gemini Krypton (High)", "Google", "2026-12-19", 50.0),
+    # A newer snapshot of a catalogued model, which its provider serves under the old model id.
+    row("Qwen3.8 Flash 1214 (High)", "Alibaba", "2026-12-14", 40.0),
+]
+NEW_NAMES = ["Gemini Helium", "Claude Fable 5.3", "Qwen4.1 Plus", "GPT-6.4 Astra", "Gemini Krypton",
+             "Qwen3.8 Flash 1214"]
+
+
+def opt(option_id, *values):
+    return {"id": option_id, "values": list(values), "default": values[0]}
+
+
+def offer(model_id, label, *options):
+    out = {"id": model_id, "label": label}
+    if options:
+        out["options"] = list(options)
+    return out
+
+
+def provider(instance, models, driver=None, enabled=True):
+    """One provider of an orchestrator_capabilities result."""
+    return {"providerInstanceId": instance, "driverKind": driver or instance, "displayName": instance,
+            "models": models, "canRunChildTask": enabled,
+            "constraints": [] if enabled else ["Provider instance is disabled."]}
+
+
+def capabilities(*providers):
+    return {"parentThreadId": "thread:x", "providers": list(providers), "features": {}}
+
+
+HELIUM = capabilities(
+    provider("cursor", [offer("gemini-helium", "Gemini Helium", opt("contextWindow", "300k", "1m"),
+                              opt("reasoning_effort", "minimal", "low", "medium", "high", "xhigh"))]),
+    provider("antigravity", [offer("gemini-helium", "Gemini Helium"),
+                             offer("gemini-helium-contributor", "Gemini Helium")]),
+    provider("kiro", [offer("gemini-helium", "Gemini Helium", opt("effort", "low", "high"))], enabled=False),
+    provider("pi", [offer("gemini-helium", "Gemini Helium", opt("effort", "low", "high"))]),
+)
+FABLE = capabilities(provider("claudeAgent", [offer(
+    "claude-fable-5-3", "Claude Fable 5.3", opt("effort", "low", "medium", "high", "xhigh", "max", "ultrathink"),
+    opt("ultracode", False, True), opt("fastMode", False, True))]))
+QWEN = capabilities(
+    provider("opencode", [
+        offer("opencode-go/qwen4.1-plus", "Qwen4.1 Plus", opt("variant", "t3:default", "low", "high", "max")),
+        offer("opencode-go/qwen4.1-plus-fast", "Qwen4.1 Plus Fast", opt("variant", "t3:default", "low", "high")),
+        offer("opencode/qwen4.1-plus", "Qwen4.1 Plus", opt("variant", "low", "high")),
+        offer("opencode/qwen4.1-plus-free", "Qwen4.1 Plus Free"),
+        offer("opencode-go/qwen3.8-flash", "Qwen3.8 Flash 1214", opt("variant", "low", "high")),
+    ]),
+    provider("cursor", [offer("qwen4-max", "Qwen4 Max", opt("reasoning_effort", "low", "medium", "high")),
+                        offer("composer-3", "Composer 3")]),
+)
+GPT = [
+    capabilities(provider("codex", [offer("gpt-6.4-astra", "GPT-6.4 Astra",
+                                          opt("reasoningEffort", "low", "medium", "high", "xhigh", "ultra"))])),
+    capabilities(provider("codex_1a2b", [offer("gpt-6.4-astra", "GPT-6.4 Astra",
+                                               opt("reasoningEffort", "low", "medium", "high", "xhigh"))],
+                          driver="codex"),
+                 provider("codex_9z", [offer("gpt-6.4-astra", "GPT-6.4 Astra",
+                                             opt("reasoningEffort", "low", "high"))], driver="codex")),
+]
+
+
+class MapCliTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        catalog = json.loads((FIXTURES / "routes.json").read_text())
+        # A second ChatGPT account, reached through its own T3 provider instance.
+        astra = next(m for m in catalog["models"] if m["key"] == "gpt-6.3-astra")
+        astra["routes"].append(dict(astra["routes"][0], provider="codex_1a2b", pool="codex-personal"))
+        (self.root / "routes.json").write_text(json.dumps(catalog, indent=2) + "\n")
+        self.before = (self.root / "routes.json").read_text()
+        aa = json.loads((FIXTURES / "aa-free-sample.json").read_text())
+        aa["data"] += NEW_ROWS
+        aa["fetched_at"] = DAY + "T06:00:00Z"
+        (self.root / "data").mkdir()
+        (self.root / "data" / "aa-latest.json").write_text(json.dumps(aa))
+        self.env = dict(os.environ, XDG_CONFIG_HOME=str(self.root / "config"), AA_API_KEY="")
+
+    def run_setup(self, *args):
+        return subprocess.run([sys.executable, str(MR / "setup_router.py"), "--root", str(self.root), *args],
+                              capture_output=True, text=True, timeout=60, env=self.env)
+
+    def write(self, name, data):
+        path = self.root / name
+        path.write_text(json.dumps(data))
+        return str(path)
+
+    def map(self, *docs):
+        files = [self.write("caps-%d.json" % i, d) for i, d in enumerate(docs)]
+        r = self.run_setup("map", *files, "--day", DAY)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def entry(self, key):
+        data = json.loads((self.root / "routes.json").read_text())
+        return next((m for m in data["models"] if m["key"] == key), None)
+
+    def route(self, key, provider_id):
+        return next(r for r in self.entry(key)["routes"] if r["provider"] == provider_id)
+
+    def test_new_lists_models_missing_from_routes(self):
+        r = self.run_setup("new")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertCountEqual(r.stdout.splitlines(), NEW_NAMES)
+
+    def test_new_and_map_need_scores(self):
+        (self.root / "data" / "aa-latest.json").unlink()
+        for args in (("new",), ("map", self.write("c.json", HELIUM))):
+            r = self.run_setup(*args)
+            self.assertEqual(r.returncode, 4, args)
+            self.assertIn("refresh.py", r.stderr)
+
+    def test_new_entry_with_a_route_per_provider(self):
+        out = self.map(HELIUM)
+        m = self.entry("gemini-helium")
+        self.assertEqual((m["name"], m["vendor"], m["aa_names"]), ("Gemini Helium", "google", ["gemini helium"]))
+        # No family yet: vision and context come from the vendor's newest model.
+        self.assertEqual((m["vision"], m["context_tokens"], m["premium"], m["scarce"]), (True, 1000000, False, False))
+        self.assertEqual(sorted((r["provider"], r["model"]) for r in m["routes"]),
+                         [("antigravity", "gemini-helium"), ("cursor", "gemini-helium")])
+        cursor = self.route("gemini-helium", "cursor")
+        self.assertEqual(cursor["effort_option"], "reasoning_effort")
+        self.assertEqual(cursor["effort_values"],
+                         {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh"})
+        self.assertEqual((cursor["max_level"], cursor["fixed_options"]), ("xhigh", {}))
+        self.assertEqual((cursor["status"], cursor["checked"], cursor["note"]),
+                         ("unchecked", None, "added automatically " + DAY))
+        self.assertNotIn("pool", cursor)
+        # Antigravity offers no thinking level for it: a fixed-effort route.
+        ag = self.route("gemini-helium", "antigravity")
+        self.assertEqual((ag["effort_option"], ag["max_level"], ag["fixed_options"]), (None, "max", {}))
+        self.assertEqual(set(ag["effort_values"].values()), {""})
+        self.assertIn("Gemini Helium", out)
+
+    def test_family_settings_and_pinned_options(self):
+        self.map(FABLE)
+        m = self.entry("claude-fable-5.3")
+        self.assertEqual((m["premium"], m["vision"], m["context_tokens"]), (True, True, 1000000))
+        r = self.route("claude-fable-5.3", "claudeAgent")
+        self.assertEqual(r["effort_values"],
+                         {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max"})
+        self.assertEqual((r["max_level"], r["fixed_options"]), ("max", {"fastMode": False}))
+
+    def test_missing_levels_take_the_nearest_lower_value(self):
+        self.map(QWEN)
+        m = self.entry("qwen4.1-plus")
+        # The family (Qwen3.7 Plus), not the vendor's newest model (Qwen3.8 Flash, 256k), sets the context.
+        self.assertEqual((m["vision"], m["context_tokens"]), (False, 1000000))
+        self.assertEqual([(r["provider"], r["model"]) for r in m["routes"]], [("opencode", "opencode-go/qwen4.1-plus")])
+        r = m["routes"][0]
+        self.assertEqual(r["effort_values"], {"low": "low", "medium": "low", "high": "high", "xhigh": "high", "max": "max"})
+        self.assertEqual(r["max_level"], "max")
+
+    def test_never_routes_pay_as_you_go_free_or_contributor_models(self):
+        self.map(QWEN, HELIUM)
+        models = [r["model"] for m in json.loads((self.root / "routes.json").read_text())["models"] for r in m["routes"]]
+        for bad in ("opencode/qwen4.1-plus", "opencode/qwen4.1-plus-free", "gemini-helium-contributor",
+                    "opencode-go/qwen4.1-plus-fast"):
+            self.assertNotIn(bad, models)
+
+    def test_adds_a_provider_route_to_a_catalogued_model(self):
+        self.map(QWEN)
+        r = self.route("qwen4-max", "cursor")
+        self.assertEqual(r["effort_values"], {"low": "low", "medium": "medium", "high": "high", "xhigh": "high", "max": "high"})
+        self.assertEqual((r["max_level"], r["status"]), ("high", "unchecked"))
+        self.assertEqual(self.route("qwen4-max", "opencode")["status"], "ok")
+
+    def test_newer_snapshot_under_a_catalogued_id_becomes_an_aa_name(self):
+        out = self.map(QWEN)
+        m = self.entry("qwen3.8-flash")
+        self.assertEqual(m["aa_names"], ["qwen3.8 flash", "qwen3.8 flash next", "qwen3.8 flash 1214"])
+        self.assertEqual(len(m["routes"]), 1)
+        self.assertEqual(m["routes"][0]["status"], "ok")
+        self.assertIsNone(self.entry("qwen3.8-flash-1214"))
+        self.assertIn("Qwen3.8 Flash 1214", out)
+
+    def test_second_account_routes_copy_its_pool(self):
+        self.map(*GPT)
+        m = self.entry("gpt-6.4-astra")
+        self.assertEqual(sorted((r["provider"], r.get("pool", "")) for r in m["routes"]),
+                         [("codex", ""), ("codex_1a2b", "codex-personal")])
+        self.assertEqual(self.route("gpt-6.4-astra", "codex")["effort_values"]["max"], "xhigh")
+        self.assertEqual((m["vision"], m["context_tokens"], m["premium"]), (True, 1000000, False))
+
+    def test_only_providers_in_use(self):
+        self.map(HELIUM)
+        self.assertNotIn("kiro", [r["provider"] for r in self.entry("gemini-helium")["routes"]])
+        self.assertNotIn("pi", [r["provider"] for r in self.entry("gemini-helium")["routes"]])
+
+    def test_unoffered_models_listed_as_still_unmapped(self):
+        out = self.map(HELIUM, FABLE, QWEN, *GPT)
+        self.assertIn("still unmapped: Gemini Krypton", out)
+        self.assertEqual(self.run_setup("new").stdout.splitlines(), ["Gemini Krypton"])
+
+    def test_two_offers_for_one_model_are_skipped(self):
+        out = self.map(capabilities(provider("cursor", [offer("gemini-krypton", "Gemini Krypton"),
+                                                        offer("gemini-krypton-exp", "Gemini Krypton")])))
+        self.assertIsNone(self.entry("gemini-krypton"))
+        self.assertIn("skipped cursor: 2 offers for Gemini Krypton (gemini-krypton, gemini-krypton-exp)", out)
+        unmapped = next(l for l in out.splitlines() if l.startswith("still unmapped: "))
+        self.assertIn("Gemini Krypton", unmapped)
+
+    def test_second_run_changes_nothing_and_backs_up_once(self):
+        self.map(HELIUM, FABLE, QWEN, *GPT)
+        after = (self.root / "routes.json").read_text()
+        backups = sorted(p.name for p in (self.root / "data").glob("routes-before-*.json"))
+        self.assertEqual(backups, ["routes-before-%s.json" % DAY])
+        self.assertEqual((self.root / "data" / backups[0]).read_text(), self.before)
+        out = self.map(HELIUM, FABLE, QWEN, *GPT)
+        self.assertEqual((self.root / "routes.json").read_text(), after)
+        self.assertIn("nothing to add", out)
+
+    def test_nothing_offered_writes_nothing(self):
+        out = self.map(capabilities(provider("cursor", [offer("composer-3", "Composer 3")])))
+        self.assertEqual((self.root / "routes.json").read_text(), self.before)
+        self.assertEqual(list((self.root / "data").glob("routes-before-*.json")), [])
+        self.assertIn("nothing to add", out)
+
+    def test_reads_a_list_of_results(self):
+        self.map([HELIUM, FABLE])
+        self.assertIsNotNone(self.entry("gemini-helium"))
+        self.assertIsNotNone(self.entry("claude-fable-5.3"))
+
+    def test_bad_file_changes_nothing(self):
+        bad = self.root / "bad.json"
+        bad.write_text("{not json")
+        r = self.run_setup("map", self.write("ok.json", HELIUM), str(bad), "--day", DAY)
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("bad.json", r.stderr)
+        self.assertEqual((self.root / "routes.json").read_text(), self.before)
+
+    def test_mapped_models_leave_the_new_list_in_the_scorecard(self):
+        self.map(HELIUM, FABLE, QWEN, *GPT)
+        r = subprocess.run([sys.executable, str(MR / "refresh.py"), "--root", str(self.root), "--input",
+                            str(self.root / "data" / "aa-latest.json"), "--day", DAY],
+                           capture_output=True, text=True, timeout=60, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        head = (self.root / "scorecard.md").read_text().split("## Picks")[0]
+        self.assertIn("Gemini Krypton", head)
+        self.assertNotIn("Gemini Helium", head)
+
+
+if __name__ == "__main__":
+    unittest.main()
