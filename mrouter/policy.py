@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from datetime import date, timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .aa import EFFORTS, AAModel, effort_of, vendor_of
@@ -91,28 +92,72 @@ def _usage_of(usage: Dict[str, SubscriptionUsage], route: Route, now: float) -> 
     return subscription_pace(u, now), u.status, near_limit(u, now), note
 
 
+def rows_by_name(aa_models: List[AAModel]) -> Dict[str, List[AAModel]]:
+    out: Dict[str, List[AAModel]] = {}
+    for a in aa_models:
+        out.setdefault(a.base_name, []).append(a)
+    return out
+
+
+def scored_names(m: ModelEntry, by_name: Dict[str, List[AAModel]]) -> set:
+    """The AA names a catalogued model is scored under: its newest one AA has scored (any, if none is scored). A
+    provider that updates a model in place serves the newest version under the same id; the older names stay in
+    `aa_names` so they don't count as new models."""
+    rows = {n: by_name[n] for n in m.aa_names if by_name.get(n)}
+    scored = {n: r for n, r in rows.items() if any(a.intelligence is not None for a in r)} or rows
+    dates = {n: max(a.release_date for a in r) for n, r in scored.items()}
+    return {n for n, d in dates.items() if d == max(dates.values())}
+
+
 def match_aa(routes: Routes, aa_models: List[AAModel]) -> Dict[str, AAModel]:
+    by_name = rows_by_name(aa_models)
     out: Dict[str, AAModel] = {}
     for m in routes.models:
-        rows = [a for a in aa_models if a.base_name in m.aa_names]
+        names = scored_names(m, by_name)
+        rows = [a for a in aa_models if a.base_name in names]
         if rows:
             out[m.key] = max(rows, key=lambda a: (a.intelligence is not None, a.intelligence or 0.0))
     return out
 
 
+# How long before a vendor's newest catalogued model a release still counts as new, so a model added ahead of an
+# older one from the same vendor doesn't hide it.
+NEW_GRACE_DAYS = 30
+
+
+def creator_vendors(routes: Routes, aa_by_key: Dict[str, AAModel]) -> Dict[str, str]:
+    """AA creator names to routes.json vendors, learnt from the catalogued models AA lists, so a creator AA renames
+    keeps its vendor."""
+    entries = {m.key: m for m in routes.models}
+    return {a.creator.lower(): entries[k].vendor.lower() for k, a in aa_by_key.items() if a.creator}
+
+
+def _days_before(day: str, days: int) -> str:
+    try:
+        return (date.fromisoformat(day) - timedelta(days=days)).isoformat()
+    except (ValueError, OverflowError):
+        return day
+
+
 def new_models(routes: Routes, aa_models: List[AAModel], aa_by_key: Dict[str, AAModel]) -> List[AAModel]:
-    """The best row of each AA model from a routes.json vendor that isn't catalogued and is newer than that vendor's
-    newest matched model, in AA order. A vendor with no matched model has no baseline and is skipped."""
+    """The best row of each AA model from a routes.json vendor that isn't catalogued and was released after that
+    vendor's newest catalogued model, or up to NEW_GRACE_DAYS before it, in AA order. A vendor with no catalogued
+    model AA lists has no baseline and is skipped."""
     vendors = {m.vendor.lower() for m in routes.models}
+    learnt = creator_vendors(routes, aa_by_key)
     known = {n for m in routes.models for n in m.aa_names}
+
+    def vendor(a: AAModel) -> str:
+        return learnt.get((a.creator or "").lower()) or vendor_of(a.creator)
+
     newest: Dict[str, str] = {}
     for a in aa_by_key.values():
-        v = vendor_of(a.creator)
-        newest[v] = max(newest.get(v, ""), a.release_date)
+        newest[vendor(a)] = max(newest.get(vendor(a), ""), a.release_date)
+    since = {v: _days_before(d, NEW_GRACE_DAYS) for v, d in newest.items()}
     best: Dict[str, AAModel] = {}
     for a in aa_models:
-        v = vendor_of(a.creator)
-        if v in vendors and v in newest and a.release_date > newest[v] and a.base_name not in known:
+        v = vendor(a)
+        if v in vendors and v in since and a.release_date > since[v] and a.base_name not in known:
             prev = best.get(a.base_name)
             if prev is None or (a.intelligence or -1.0) > (prev.intelligence or -1.0):
                 best[a.base_name] = a
@@ -126,11 +171,13 @@ def match_efforts(routes: Routes, aa_models: List[AAModel]) -> Dict[str, Dict[st
     def rank(a: AAModel) -> Tuple[bool, float]:
         return a.intelligence is not None, a.intelligence or 0.0
 
+    by_name = rows_by_name(aa_models)
     out: Dict[str, Dict[str, AAModel]] = {}
     for m in routes.models:
         by: Dict[str, AAModel] = {}
+        names = scored_names(m, by_name)
         for a in aa_models:
-            effort = effort_of(a.name) if a.base_name in m.aa_names else None
+            effort = effort_of(a.name) if a.base_name in names else None
             if effort and (effort not in by or rank(a) > rank(by[effort])):
                 by[effort] = a
         if len(by) >= 2:

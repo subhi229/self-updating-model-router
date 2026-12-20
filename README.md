@@ -2,7 +2,7 @@
 
 **An agent skill that picks the best model and effort for every subagent, using live [Artificial Analysis](https://artificialanalysis.ai) rankings, and spreads the work across all your AI subscriptions so no single one runs out first.**
 
-The rankings update themselves. When a model you have climbs the leaderboard, the router starts using it, with no prompt to edit. When a new model ships, the scorecard ranks it straight away and flags it until you add it to your model list.
+The rankings update themselves, and so does the model list. When Gemini 4 Neon overtakes the field on legal work, your legal tasks move to it, with no prompt to edit. When Gemini Helium ships, the weekly refresh ranks it, adds the routes your subscriptions offer for it, checks that they answer, and starts routing to it.
 
 ![Rankings: self-updating](https://img.shields.io/badge/rankings-self--updating-2ea44f)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB)
@@ -48,12 +48,13 @@ flowchart LR
     age -->|no| use["Use the saved scores"]
     age -->|yes| fetch["Fetch fresh rankings<br/>from Artificial Analysis<br/>(4 API requests)"]
     cmd(["'refresh the router'<br/>weekly or on demand"]) --> fetch
-    cmd --> ping["Ping every model,<br/>mark it ok or failed"]
+    cmd --> add["Add new models<br/>your subscriptions offer"]
+    add --> ping["Ping every model,<br/>mark it ok or failed"]
     fetch --> out["scorecard.md and changelog.md:<br/>pick changes and newly<br/>released models"]
 ```
 
 - **Automatic:** each pick checks how old the saved scores are. At 7 days or more it fetches fresh rankings first. That costs 4 requests of the free tier's 100 a day, and it retries at most every 6 hours when you're offline.
-- **Full refresh:** say "refresh the router" to update the skill itself, fetch scores, ping every model, and list newly released models from vendors you use.
+- **Full refresh:** say "refresh the router" to update the skill itself, fetch scores, add newly released models from vendors you use (T3 Code; other hosts list them), and ping every model.
 - **Safety net:** if scores are more than 14 days old (say the refresh keeps failing), every pick carries a warning.
 
 ## What it picks
@@ -235,7 +236,7 @@ Routing: coding/hard → GPT-6.2 Astra via codex (gpt-6.2-astra) options {"reaso
 | `$model-router` | usage table, scorecard date and the current picks for every task type |
 | `$model-router review this supplier contract` | shows the pick, alternates and usage, then asks whether to run it |
 | `$model-router review this contract and do it` | picks and delegates straight away |
-| "refresh the router" | updates the skill, fresh scores, pings every model, reports changes and new models |
+| "refresh the router" | updates the skill, fresh scores, adds new models, pings every model, reports changes |
 | "set up the model router" | the setup above |
 
 **From the command line.** Example output (scores and usage made up):
@@ -294,7 +295,7 @@ Exit codes:
 |---|---|
 | `refresh.py` | Fetches rankings and writes `data/`, `scorecard.md` and `changelog.md`. `--input FILE` re-scores saved data without an API request; `--tier pro` uses a Pro key's benchmarks. |
 | `usage.py` | Prints the pace of each subscription, and of any per-model cap on its own line (`claude (fable)`). `--refresh` skips the 15-minute cache. |
-| `setup_router.py` | `check`, `init`, `list` and `mark`; see Setup. |
+| `setup_router.py` | `check`, `init`, `list` and `mark`; see Setup. `new` lists released models your `routes.json` lacks. `map FILE…` adds the routes T3 Code offers for them, read from saved `orchestrator_capabilities` results; it never changes existing routes and backs up `routes.json` to `data/` first. |
 | `update.py` | Updates the skill from the git remote you cloned from, fast-forward only; see Updating. `--check` only reports. Exit 0 up to date or updated, 7 update available but not applied, 8 can't check. |
 
 ## Your catalog: `routes.json`
@@ -337,7 +338,7 @@ Exit codes:
   ```
 
   `setup_router.py check` notes a name here that matches no pool.
-- To **add a model**, copy an entry, change its fields, then run "refresh the router". Each refresh ranks newly released models from your vendors in `scorecard.md` on the same scale as your catalog, marked "not in routes.json", and lists them with their best overall score in `changelog.md`. Picks can't use a model until it has an entry.
+- **New models are added for you** in T3 Code. When Gemini Helium ships, the next refresh ranks it, asks T3 Code which of your providers offer it, and adds an entry with a route for each. The ping then marks each route ok or failed. The entry takes vision and context from the model's family, or from the vendor's newest model when the family is new, and is premium only if its family is. When every route of a model is relabelled as a newer version of it (a dated DeepSeek release, say), the entry switches to that version. A model no provider offers yet stays in `scorecard.md`, marked "not in routes.json", until one does. Mapping never removes or changes routes: to keep a model out, mark its routes `blocked` instead of deleting its entry. On other hosts, or to add a model yourself, copy an entry and change its fields.
 
 ## Privacy and network calls
 
@@ -373,7 +374,7 @@ Automatic updates run new code from this repository on your machine before you h
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/model-router" && touch "${XDG_CONFIG_HOME:-$HOME/.config}/model-router/no-auto-update"
 ```
 
-Updates never touch your `routes.json` or data, which git ignores. To pick up models newly added to `routes.example.json`, copy their entries into your `routes.json`, or rerun `setup_router.py init --force` and ping again.
+Updates never touch your `routes.json` or data, which git ignores. In T3 Code the refresh adds new models to `routes.json` itself. Elsewhere, copy new entries from `routes.example.json`, or rerun `setup_router.py init --force` and ping again.
 
 A `routes.json` from before the xhigh effort level still works, but most of its routes run critical work at their `high` value (routes whose max value is `xhigh` send `xhigh`), and `setup_router.py check` notes how many. Say "refresh the router" to have your agent add the values, or copy each route's `effort_values` from `routes.example.json`. Where a route's max value was `xhigh`, also set its `max_level` to `xhigh`.
 

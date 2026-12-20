@@ -12,7 +12,7 @@ Paths below assume the standard install, `~/.agents/skills/model-router`. If thi
 ## Scope
 
 - **Covered:** general-purpose subagents and `delegate_task` children whose model and effort you choose, including councils and fan-outs.
-- **Not covered (don't route):** typed agents whose definition sets their model or tools (for example Explore, Plan or code reviewers); skills that name a model on purpose; your own main session. Models the user names skip ranking (`--model`).
+- **Not covered (don't route):** typed agents whose definition sets their model or tools (for example Explore, Plan, code reviewers or plugin agents); skills that name a model on purpose; your own main session. Models the user names skip ranking (`--model`).
 - **Pinging or checking all models** is not routed: run step 4 of "Refresh the router", without `pick.py`.
 
 ## Classify
@@ -23,10 +23,10 @@ One line, for example `Classify: analysis/hard`.
 |---|---|
 | `coding` | app features, bug fixes |
 | `research` | market, competitor and product research |
-| `science` | chemistry, biology, engineering maths |
+| `science` | chemistry, formulations, biology, engineering maths |
 | `writing` | emails, proposals, docs |
 | `analysis` | budgets, pricing, deals, strategy |
-| `legal` | contracts, terms, policies |
+| `legal` | SLAs, contracts, terms, policies |
 | `long-docs` | large PDFs and spreadsheets |
 | `visual` | screenshots, UI review |
 | `quick` | file moves, formatting, extraction |
@@ -36,7 +36,7 @@ A task fitting two types takes the more specialised one (`science`, `legal`, `vi
 | `--difficulty` | Means |
 |---|---|
 | `quick` | mechanical, no judgement |
-| `routine` | clear instructions, low stakes, easy to check; includes routine correspondence (vendor emails, internal notes, follow-ups) |
+| `routine` | clear instructions, low stakes, easy to check; includes routine correspondence (supplier or vendor emails, internal notes, follow-ups) |
 | `hard` | output for customers or management, commits money or legal terms, or needs multi-step judgement (ambiguous or cross-file work, research) |
 | `critical` | high stakes, irreversible, or already failed once at hard |
 
@@ -110,11 +110,11 @@ Run on "set up the model router" or after exit 6. Repeat `python3 ~/.agents/skil
 
 1. `python3 ~/.agents/skills/model-router/update.py` updates the skill from the repository it was cloned from (fast-forward only; the user's own files are never touched). Exit 0 `updated`: read this file again and follow its "Refresh the router" from step 2. Exit 0 `up to date`, 7 (update available, not applied) or 8 (can't check): continue, and put its message in the summary.
 2. `python3 ~/.agents/skills/model-router/refresh.py`. Exit 2 (no AA key), 3 (AA error, or AA data with no scorable models; nothing is written) or 6 (not set up): report it, continue.
-3. T3 Code: diff `orchestrator_capabilities` (each provider) against `routes.json`: new and removed models, changed effort values. List new models as "unmapped" with a suggested entry (copy its shape from `routes.example.json`); don't add them.
+3. New models. T3 Code: for each name `python3 ~/.agents/skills/model-router/setup_router.py new` prints, call `orchestrator_capabilities` with `search` set to that name and save the result as JSON in a temporary file. Then run `setup_router.py map FILE …` with those files: it adds the routes providers offer for those models as unchecked (step 4 pings them) and never changes existing routes. Put its output in the summary. Don't edit `routes.json` by hand for new models. Models it lists as still unmapped need nothing from the user: the scorecard keeps ranking them, and a later refresh adds them once a provider offers them. Other hosts: name the new models in the summary.
    On any host, when `setup_router.py check` notes routes with no `xhigh` value, add the values to `routes.json` yourself: copy the route's `effort_values` and `max_level` from `routes.example.json` when it has the route; otherwise use the model's xhigh option if it offers one, else its high value.
 4. Ping every route in `routes.json` (any status, except never-route items) as in Setup step 3. Record results with `python3 ~/.agents/skills/model-router/setup_router.py mark`; a `blocked` route stays `blocked` if it fails the same way.
 5. Rerun step 2 with `--input ~/.agents/skills/model-router/data/aa-latest.json` (no AA request) so the scorecard shows the new statuses.
-6. Run `python3 ~/.agents/skills/model-router/usage.py --refresh`, then summarise: the update result (step 1), pick changes (`changelog.md`), new or failing models, the usage table, actions for the user.
+6. Run `python3 ~/.agents/skills/model-router/usage.py --refresh`, then summarise: the update result (step 1), pick changes (`changelog.md`), models added or still unmapped (step 3), failing routes, the usage table, actions for the user.
 
 ## Rules
 

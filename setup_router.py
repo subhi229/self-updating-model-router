@@ -5,6 +5,9 @@
   setup_router.py init [--providers P ...]    create routes.json from routes.example.json
   setup_router.py list [--status S] [--json]  routes with their lowest-effort options, for pinging
   setup_router.py mark PROVIDER MODEL STATUS [--note TEXT]   record a ping result
+  setup_router.py new                         models Artificial Analysis has that routes.json lacks, one per line
+  setup_router.py map FILE [FILE ...]         add the routes T3 Code offers for them (FILE: orchestrator_capabilities
+                                              results as JSON); never changes existing routes
 
 Providers: claudeAgent, codex, cursor, opencode, antigravity. Statuses: ok, failed, blocked, unchecked.
 """
@@ -21,7 +24,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
-from mrouter.aa import find_api_key  # noqa: E402
+from mrouter.aa import display_name, find_api_key, parse_models  # noqa: E402
+from mrouter.mapping import learn_aa_names, map_offers  # noqa: E402
+from mrouter.policy import match_aa, new_models  # noqa: E402
 from mrouter.routes import effort_value, load_routes, options_for, save_routes  # noqa: E402
 from mrouter.usage_sources import POOLS  # noqa: E402
 
@@ -81,6 +86,44 @@ def cmd_mark(root: Path, provider: str, model: str, status: str, note: str, day:
         r.checked = None if status == "unchecked" else day
     save_routes(routes, path)
     print("%s %s: %s" % (provider, model, status))
+    return 0
+
+
+def _aa_models(root: Path):
+    path = root / "data" / "aa-latest.json"
+    if not path.exists():
+        print("no scores yet: run refresh.py first", file=sys.stderr)
+        sys.exit(4)
+    return parse_models(json.loads(path.read_text()))
+
+
+def cmd_new(root: Path) -> int:
+    _, routes = _routes(root)
+    models = _aa_models(root)
+    learn_aa_names(routes, models)  # as map does first, in memory only
+    for a in new_models(routes, models, match_aa(routes, models)):
+        print(display_name(a.name))
+    return 0
+
+
+def cmd_map(root: Path, files, day: str) -> int:
+    path, routes = _routes(root)
+    models = _aa_models(root)
+    docs = []
+    for f in files:
+        try:
+            docs.append(json.loads(Path(f).read_text()))
+        except (OSError, ValueError) as e:
+            print("can't read %s: %s" % (f, e), file=sys.stderr)
+            return 1
+    lines, changed = map_offers(routes, models, docs, day)
+    if changed:
+        backup = root / "data" / ("routes-before-%s.json" % day)
+        if not backup.exists():  # a same-day rerun keeps the day's first backup
+            shutil.copyfile(path, backup)
+        save_routes(routes, path)
+        lines.append("backup: data/%s. New routes are unchecked until a ping marks them." % backup.name)
+    print("\n".join(lines))
     return 0
 
 
@@ -160,6 +203,10 @@ def main() -> int:
     p.add_argument("status", choices=STATUSES)
     p.add_argument("--note", default="")
     p.add_argument("--day", default=date.today().isoformat())
+    sub.add_parser("new")
+    p = sub.add_parser("map")
+    p.add_argument("files", nargs="+", type=Path)
+    p.add_argument("--day", default=date.today().isoformat())
     a = ap.parse_args()
     if a.cmd == "check":
         return cmd_check(a.root, a.json)
@@ -167,6 +214,10 @@ def main() -> int:
         return cmd_init(a.root, a.providers, a.force)
     if a.cmd == "list":
         return cmd_list(a.root, a.status, a.json)
+    if a.cmd == "new":
+        return cmd_new(a.root)
+    if a.cmd == "map":
+        return cmd_map(a.root, a.files, a.day)
     return cmd_mark(a.root, a.provider, a.model, a.status, a.note, a.day)
 
 
