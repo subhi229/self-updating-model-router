@@ -199,7 +199,9 @@ def read_opencode_go(settings_path: Path, now: float, opener=urllib.request.urlo
         key = (key_lookup or find_opencode_key)(settings_path)
         if not key:
             return _unknown(sub, "no OpenCode Go API key", now)
-        req = urllib.request.Request(OPENCODE_URL, headers={"Authorization": "Bearer " + key})
+        # opencode.ai refuses Python's default client name with a 403, whatever the key
+        req = urllib.request.Request(OPENCODE_URL, headers={"Authorization": "Bearer " + key,
+                                                            "User-Agent": "model-router"})
         with opener(req, timeout=SOURCE_TIMEOUT_S) as resp:
             usage = json.loads(resp.read())["usage"]
         wins = []
@@ -213,7 +215,7 @@ def read_opencode_go(settings_path: Path, now: float, opener=urllib.request.urlo
             return _unknown(sub, "no usage windows in response", now)
         return SubscriptionUsage(sub, "ok", wins, "", now)
     except urllib.error.HTTPError as e:
-        if e.code in (401, 403):
+        if e.code == 401:
             return _unknown(sub, "not supported: OpenCode Go key rejected", now)
         return _unknown(sub, "HTTP %d" % e.code, now)
     except Exception as e:

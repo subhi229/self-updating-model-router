@@ -160,6 +160,23 @@ class OpenCodeTest(unittest.TestCase):
         self.assertEqual(u.status, "unknown")
         self.assertEqual(u.detail, "not supported: OpenCode Go key rejected")
 
+    def test_the_request_names_its_client(self):
+        # opencode.ai answers 403 "error code: 1010" to Python's default client name
+        seen = {}
+
+        def opener(req, timeout=None):
+            seen["agent"] = req.get_header("User-agent")
+            return FakeResp((FIX / "opencode-usage.json").read_bytes())
+        us.read_opencode_go(Path("/x"), 1796500000.0, opener=opener, key_lookup=lambda p: "k")
+        self.assertEqual(seen["agent"], "model-router")
+
+    def test_a_blocked_request_is_not_called_a_rejected_key(self):
+        def opener(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 403, "no", {}, None)
+        u = us.read_opencode_go(Path("/x"), 1.0, opener=opener, key_lookup=lambda p: "k")
+        self.assertEqual(u.status, "unknown")
+        self.assertEqual(u.detail, "HTTP 403")
+
 
 class OpenCodeKeyTest(unittest.TestCase):
     def test_find_key_ignores_opencode_db(self):

@@ -42,7 +42,8 @@ This endpoint is undocumented and may change. If it fails, Claude counts as neut
   2. the `OPENCODE_API_KEY` environment variable
   3. the `OPENCODE_API_KEY` entry in T3 Code's `~/.t3/userdata/settings.json`, when the value is stored there. Newer T3 Code versions keep the value in their own secret store, which is not read.
   4. the macOS Keychain item `opencode-go-api-key`
-- A 401 or 403 response means the key was rejected, and OpenCode Go is reported as `unknown`.
+- The request names its client (`User-Agent: model-router`). The site answers 403 to Python's default client name, whatever the key.
+- A 401 response means the key was rejected, and OpenCode Go is reported as `unknown` (`not supported: OpenCode Go key rejected`). Any other HTTP error is reported as `unknown` with its status, such as `HTTP 403`.
 - With no key, OpenCode Go is reported as `unknown` (`no OpenCode Go API key`). To store one on macOS, run this and paste the key at the prompt; don't paste it into a chat with your agent:
 
   ```bash
