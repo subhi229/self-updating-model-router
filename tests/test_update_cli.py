@@ -52,7 +52,7 @@ class UpdateCliTest(unittest.TestCase):
                               env=dict(self.env, **(env or {})), capture_output=True, text=True, timeout=120)
 
     def by_hand(self, root):
-        return "git -C %s pull --ff-only" % shlex.quote(str(root))
+        return "git -C %s merge --ff-only --no-squash --no-overwrite-ignore origin/main" % shlex.quote(str(root))
 
     def test_up_to_date(self):
         before = self.head(self.skill)
@@ -110,6 +110,29 @@ class UpdateCliTest(unittest.TestCase):
         self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
         self.assertEqual(self.head(self.skill), before)
         self.assertEqual((self.skill / "new.py").read_text(), "mine\n")
+
+    def test_no_plain_pull_is_suggested_when_a_local_file_is_in_the_way(self):
+        """`git pull` overwrites a file git ignores, such as the user's catalog; the suggested command never does."""
+        (self.skill / ".git" / "info" / "exclude").write_text("routes.json\n")
+        (self.skill / "routes.json").write_text("my catalog\n")
+        self.push_change("routes.json", "Track the catalog by mistake")
+        r = self.run_update(self.skill)
+        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+        self.assertEqual((self.skill / "routes.json").read_text(), "my catalog\n")
+        self.assertNotIn("pull", r.stdout)
+        hint = self.by_hand(self.skill)
+        self.assertIn("Update by hand: " + hint, r.stdout)
+        done = subprocess.run(hint, shell=True, env=self.env, capture_output=True, text=True, timeout=60)
+        self.assertNotEqual(done.returncode, 0)  # it refuses too, and names the file
+        self.assertIn("routes.json", done.stderr)
+        self.assertEqual((self.skill / "routes.json").read_text(), "my catalog\n")
+
+    def test_this_repository_tracks_none_of_the_users_files(self):
+        r = subprocess.run(["git", "-C", str(MR), "ls-files", "--", "routes.json", "scorecard.md", "changelog.md",
+                            "data"], capture_output=True, text=True, timeout=60)
+        if r.returncode:
+            self.skipTest("not a git checkout")
+        self.assertEqual(r.stdout, "")
 
     def test_check_only_reports(self):
         before = self.head(self.skill)

@@ -3,6 +3,8 @@
 /data/
 /scorecard.md
 /changelog.md
+# A write that was killed partway can leave one of these beside the file it was replacing
+*.tmp
 
 __pycache__/
 *.pyc

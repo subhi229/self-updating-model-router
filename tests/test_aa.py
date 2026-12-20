@@ -103,6 +103,29 @@ class AATests(unittest.TestCase):
         self.assertIn("page=1", calls[0].full_url)
         self.assertIn("page=2", calls[1].full_url)
 
+    def test_fetch_all_refuses_a_page_without_data(self):
+        """An error sent as a normal answer must not pass for the last page: the scores would be cut short."""
+        pages = {1: {"tier": "free", "pagination": {"has_more": True, "total_pages": 2}, "data": [{"a": 1}]},
+                 2: {"error": "temporarily unavailable"}}
+
+        def opener(req, timeout=None):
+            return FakeResp(pages[int(req.full_url.split("page=")[1].split("&")[0])])
+
+        with self.assertRaises(aa.AAError) as cm:
+            aa.fetch_all("fake-key", opener=opener)
+        self.assertIn("page 2", str(cm.exception))
+        with self.assertRaises(aa.AAError):
+            aa.fetch_all("fake-key", opener=lambda req, timeout=None: FakeResp(["not", "an", "object"]))
+
+    def test_read_saved(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "aa-latest.json"
+            self.assertIsNone(aa.read_saved(p))
+            p.write_text('{"fetched_at": "2026-12')  # a write cut short
+            self.assertIsNone(aa.read_saved(p))
+            p.write_text('{"fetched_at": "2026-12-06", "data": []}')
+            self.assertEqual(aa.read_saved(p)["fetched_at"], "2026-12-06")
+
     def test_fetch_all_stops_at_total_pages(self):
         calls = []
 

@@ -134,6 +134,123 @@ class SetupCliTest(unittest.TestCase):
         self.assertIn("key file", r.stdout)
         self.assertNotIn("secret-value", r.stdout + r.stderr)
 
+    def test_marks_run_at_the_same_time_are_all_recorded(self):
+        self.run_setup("init")
+        rows = json.loads(self.run_setup("list", "--json").stdout)[:16]
+        cmd = [sys.executable, str(MR / "setup_router.py"), "--root", str(self.root), "mark"]
+        procs = [subprocess.Popen(cmd + [x["provider"], x["model"], "ok"], env=self.env, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, text=True) for x in rows]
+        errors = [p.communicate(timeout=60)[1] for p in procs]
+        self.assertEqual([p.returncode for p in procs], [0] * len(procs), errors)
+        ok = {(rt["provider"], rt["model"]) for m in self.routes()["models"] for rt in m["routes"]
+              if rt["status"] == "ok"}
+        self.assertEqual(ok, {(x["provider"], x["model"]) for x in rows})
+
+    def test_a_note_that_cannot_be_written_does_not_wipe_the_catalog(self):
+        self.run_setup("init", "--providers", "codex")
+        model = self.routes()["models"][0]["routes"][0]["model"]
+        cmd = [sys.executable.encode(), str(MR / "setup_router.py").encode(), b"--root", str(self.root).encode(),
+               b"mark", b"codex", model.encode(), b"failed", b"--note", b"provider said \xff\xfe"]
+        r = subprocess.run(cmd, capture_output=True, timeout=60, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        first = self.routes()["models"][0]["routes"][0]
+        self.assertEqual(first["status"], "failed")
+        self.assertTrue(first["note"].startswith("provider said "))
+
+    def test_list_leaves_out_never_route_models_and_mark_refuses_them(self):
+        self.run_setup("init", "--providers", "opencode")
+        data = self.routes()
+        route = data["models"][0]["routes"][0]
+        route["model"] = "opencode/pay-as-you-go"
+        (self.root / "routes.json").write_text(json.dumps(data))
+        rows = json.loads(self.run_setup("list", "--json").stdout)
+        self.assertNotIn("opencode/pay-as-you-go", [x["model"] for x in rows])
+        self.assertTrue(rows)
+        r = self.run_setup("mark", "opencode", "opencode/pay-as-you-go", "ok")
+        self.assertEqual(r.returncode, 1)
+        self.assertIn("never routed: not a subscription model", r.stderr)
+        self.assertEqual(self.routes()["models"][0]["routes"][0]["status"], "unchecked")
+
+    def test_an_invalid_catalog_is_named_without_a_traceback(self):
+        self.run_setup("init", "--providers", "codex")
+        text = (self.root / "routes.json").read_text()
+        (self.root / "routes.json").write_text(text[:len(text) // 2])
+        for args in (["list"], ["new"], ["mark", "codex", "gpt-6.2-astra", "ok"]):
+            r = self.run_setup(*args)
+            self.assertEqual(r.returncode, 1, args)
+            self.assertTrue(r.stderr.startswith("routes.json is invalid: not valid JSON"), r.stderr)
+            self.assertNotIn("Traceback", r.stderr)
+        self.assertEqual((self.root / "routes.json").read_text(), text[:len(text) // 2])  # left for the user to fix
+
+    def test_an_invalid_catalog_is_named_before_missing_scores(self):
+        self.run_setup("init", "--providers", "codex")
+        (self.root / "routes.json").write_text("{")
+        r = self.run_setup("map")  # no scores saved either: the catalog is what the user has to fix first
+        self.assertEqual(r.returncode, 1, r.stderr)
+        self.assertTrue(r.stderr.startswith("routes.json is invalid: not valid JSON"), r.stderr)
+
+    def test_init_force_that_fails_keeps_the_old_catalog(self):
+        self.run_setup("init", "--providers", "codex")
+        before = (self.root / "routes.json").read_text()
+        example = json.loads((self.root / "routes.example.json").read_text())
+        example["models"][0]["name"] = "Bad \udcff"  # can't be written as text
+        (self.root / "routes.example.json").write_text(json.dumps(example))
+        r = self.run_setup("init", "--force")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual((self.root / "routes.json").read_text(), before)
+
+    def test_mark_skips_a_never_route_copy_of_the_route(self):
+        self.run_setup("init", "--providers", "claudeAgent")
+        data = self.routes()
+        first = data["models"][0]["routes"][0]
+        fast = dict(first, fixed_options={"fastMode": True})
+        data["models"][1]["routes"].append(fast)
+        (self.root / "routes.json").write_text(json.dumps(data))
+        r = self.run_setup("mark", first["provider"], first["model"], "ok")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        after = self.routes()
+        self.assertEqual(after["models"][0]["routes"][0]["status"], "ok")
+        self.assertEqual(after["models"][1]["routes"][-1]["status"], "blocked")
+
+    def test_check_treats_scores_with_no_data_list_as_missing(self):
+        self.run_setup("init", "--providers", "codex")
+        (self.root / "data").mkdir(exist_ok=True)
+        (self.root / "data" / "aa-latest.json").write_text('{"fetched_at": "2026-12-19T00:00:00Z", "data": null}')
+        out = json.loads(self.run_setup("check", "--json").stdout)
+        self.assertEqual(out["scores_fetched"], "never")
+
+    def test_check_reports_an_invalid_catalog(self):
+        self.run_setup("init", "--providers", "codex")
+        data = self.routes()
+        data["models"][0]["routes"].append(dict(data["models"][0]["routes"][0], provider="codex_1a2b"))
+        (self.root / "routes.json").write_text(json.dumps(data))
+        r = self.run_setup("check", "--json")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["routes"], "invalid")
+        self.assertFalse(out["ready"])
+        self.assertTrue([t for t in out["todo"] if t.startswith("fix routes.json: model ") and '"pool"' in t],
+                        out["todo"])
+
+    def test_check_does_not_ask_for_xhigh_where_high_already_sends_it(self):
+        self.run_setup("init", "--providers", "codex")
+        data = self.routes()
+        rt = data["models"][0]["routes"][0]
+        rt["status"] = "ok"
+        rt["effort_values"] = {"low": "low", "medium": "medium", "high": "xhigh", "max": "xhigh"}
+        (self.root / "routes.json").write_text(json.dumps(data))
+        self.assertEqual(json.loads(self.run_setup("check", "--json").stdout)["notes"], [])
+
+    def test_check_treats_unreadable_scores_as_missing(self):
+        self.run_setup("init", "--providers", "codex")
+        (self.root / "data").mkdir(exist_ok=True)
+        (self.root / "data" / "aa-latest.json").write_text('{"fetched_at": "2026-12')
+        r = self.run_setup("check", "--json")
+        self.assertEqual(r.returncode, 1, r.stderr)
+        out = json.loads(r.stdout)
+        self.assertEqual(out["scores_fetched"], "never")
+        self.assertIn("fetch scores: refresh.py", out["todo"])
+
 
 if __name__ == "__main__":
     unittest.main()

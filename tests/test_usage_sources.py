@@ -62,6 +62,68 @@ class CodexTest(unittest.TestCase):
             u = us.read_codex(Path(d), time.time())
         self.assertEqual(u.status, "ok")
 
+    def session(self, path, read_at, used, changed_at=None, ms=250):
+        """A Codex session file whose last usage reading was taken at `read_at`, last written at `changed_at`."""
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.", time.gmtime(read_at)) + "%03dZ" % ms
+        limits = {"primary": {"used_percent": used, "window_minutes": 10080, "resets_at": read_at + 86400},
+                  "secondary": None}
+        lines = [json.dumps({"timestamp": stamp, "type": "event_msg",
+                             "payload": {"type": "token_count", "rate_limits": limits}})]
+        if changed_at:  # a later event that carries no usage
+            lines.append(json.dumps({"timestamp": "x", "type": "event_msg", "payload": {"type": "turn_aborted"}}))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("\n".join(lines) + "\n")
+        os.utime(path, (changed_at or read_at,) * 2)
+
+    def test_read_codex_reads_archived_sessions_too(self):
+        # T3 Code moves a finished delegate's session to archived_sessions.
+        now = time.time()
+        with tempfile.TemporaryDirectory() as d:
+            home = Path(d)
+            self.session(home / "sessions" / "2026" / "rollout-live.jsonl", now - 7200, 10.0)
+            self.session(home / "archived_sessions" / "rollout-done.jsonl", now - 600, 40.0)
+            u = us.read_codex(us.codex_session_dirs({"CODEX_HOME": d}), now)
+        self.assertEqual((u.status, [w.used_fraction for w in u.windows]), ("ok", [0.40]))
+
+    def test_read_codex_takes_the_newest_reading_not_the_newest_file(self):
+        now = time.time()
+        with tempfile.TemporaryDirectory() as d:
+            # An old session written to again, with no new reading, after a newer session's reading.
+            self.session(Path(d) / "rollout-old.jsonl", now - 7200, 5.0, changed_at=now - 60)
+            self.session(Path(d) / "rollout-new.jsonl", now - 600, 98.0)
+            u = us.read_codex(Path(d), now)
+        self.assertEqual([w.used_fraction for w in u.windows], [0.98])
+
+    def test_read_codex_reads_a_file_whose_change_time_was_rounded_down(self):
+        # Some filesystems keep whole seconds: a file can look older than the reading in it by part of a second.
+        now = float(int(time.time()))
+        with tempfile.TemporaryDirectory() as d:
+            self.session(Path(d) / "rollout-a.jsonl", now - 600, 40.0, ms=900)  # the newest reading, in a file
+            os.utime(Path(d) / "rollout-a.jsonl", (now - 600,) * 2)             # stamped with the whole second
+            self.session(Path(d) / "rollout-b.jsonl", now - 600, 10.0, changed_at=now - 599.5, ms=100)
+            u = us.read_codex(Path(d), now)
+        self.assertEqual([w.used_fraction for w in u.windows], [0.40])
+
+    def test_codex_session_dirs(self):
+        dirs = us.codex_session_dirs({"CODEX_HOME": "/x/codex"})
+        self.assertEqual(dirs, [Path("/x/codex/sessions"), Path("/x/codex/archived_sessions")])
+        self.assertEqual(us.codex_session_dirs({})[0], Path.home() / ".codex" / "sessions")
+
+
+class ParseIsoTest(unittest.TestCase):
+    def test_fractions_of_a_second_of_any_length(self):
+        # Python before 3.11 reads only 3 or 6 digits; services send 1 to 9.
+        whole = us._parse_iso("2026-12-12T10:00:00Z")
+        for text, frac in (("2026-12-12T10:00:00.5Z", 0.5), ("2026-12-12T13:00:00.12345+03:00", 0.12345),
+                           ("2026-12-12T10:00:00.123456789Z", 0.123456), ("2026-12-12T10:00:00.250Z", 0.25)):
+            self.assertAlmostEqual(us._parse_iso(text), whole + frac, places=5, msg=text)
+
+    def test_a_quota_bucket_with_nanoseconds_is_read(self):
+        summary = {"buckets": [{"bucketId": "gemini-weekly", "window": "weekly", "remainingFraction": 0.75,
+                                "resetTime": "2026-12-12T10:00:00.123456789Z"}]}
+        windows = us._antigravity_windows(summary, 1_796_000_000)
+        self.assertEqual([w.used_fraction for w in windows["antigravity-gemini"]], [0.25])
+
 
 class OpenCodeTest(unittest.TestCase):
     def test_read_opencode_fixture(self):

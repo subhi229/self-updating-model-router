@@ -4,7 +4,8 @@ import unittest
 from pathlib import Path
 
 from mrouter.aa import EFFORTS
-from mrouter.routes import LEVELS, Route, load_routes, pool_of, save_routes, subscription_of, options_for
+from mrouter.routes import (LEVELS, Route, RoutesError, load_routes, never_route, options_for, pool_of,
+                            save_routes, subscription_of)
 
 ROUTES_JSON = Path(__file__).resolve().parent / "fixtures" / "routes.json"
 EXAMPLE_JSON = Path(__file__).resolve().parent.parent / "routes.example.json"
@@ -146,6 +147,177 @@ class RoutesTest(unittest.TestCase):
         fables = [m for m in by.values() if "fable" in m.key]
         self.assertGreaterEqual(len(fables), 3)
         self.assertTrue(all(m.premium for m in fables))
+
+
+class SaveTest(unittest.TestCase):
+    def test_a_failed_save_keeps_the_old_catalog(self):
+        routes = load_routes(ROUTES_JSON)
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d) / "routes.json"
+            save_routes(routes, out)
+            before = out.read_text()
+            routes.models[0].routes[0].note = "provider said \udcff"  # can't be encoded: the write fails
+            with self.assertRaises(UnicodeEncodeError):
+                save_routes(routes, out)
+            self.assertEqual(out.read_text(), before)
+
+
+class InvalidCatalogTest(unittest.TestCase):
+    """A catalog the scripts can't use is refused when it is loaded, with where and why."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.path = Path(self.tmp.name) / "routes.json"
+        self.data = json.loads(ROUTES_JSON.read_text())
+        self.model = next(m for m in self.data["models"] if m["key"] == "opus-5.5")
+        self.route = self.model["routes"][0]
+
+    def error(self, text=None):
+        self.path.write_text(json.dumps(self.data) if text is None else text)
+        with self.assertRaises(RoutesError) as cm:
+            load_routes(self.path)
+        return str(cm.exception)
+
+    def test_half_a_file(self):
+        text = ROUTES_JSON.read_text()
+        self.assertIn("not valid JSON", self.error(text[:len(text) // 2]))
+        self.assertIn("not valid JSON", self.error(""))
+
+    def test_not_a_catalog(self):
+        self.assertIn("models", self.error("[]"))
+        self.assertIn("models", self.error('{"never_route": []}'))
+
+    def test_a_missing_field_names_the_model(self):
+        del self.model["vision"]
+        self.assertEqual(self.error(), "model opus-5.5: missing vision")
+
+    def test_an_unknown_field_names_the_route(self):
+        self.route["efort_option"] = "effort"
+        self.assertEqual(self.error(), "model opus-5.5, route claudeAgent claude-opus-5-5: unknown field efort_option")
+
+    def test_a_second_account_needs_a_pool(self):
+        self.route["provider"] = "codex_1a2b"
+        self.assertIn('route codex_1a2b claude-opus-5-5: provider codex_1a2b is not built in, so the route needs '
+                      'a "pool"', self.error())
+        self.route["pool"] = "codex-personal"
+        self.path.write_text(json.dumps(self.data))
+        load_routes(self.path)
+
+    def test_effort_values_need_every_level(self):
+        del self.route["effort_values"]["medium"]
+        self.assertIn("route claudeAgent claude-opus-5-5: effort_values has no medium", self.error())
+
+    def test_effort_values_before_xhigh_are_fine(self):
+        del self.route["effort_values"]["xhigh"]
+        self.path.write_text(json.dumps(self.data))
+        load_routes(self.path)
+
+    def test_a_fixed_effort_route_needs_no_values(self):
+        self.route["effort_option"], self.route["effort_values"] = None, {}
+        self.path.write_text(json.dumps(self.data))
+        load_routes(self.path)
+
+    def test_max_level_and_status_must_be_known(self):
+        self.route["max_level"] = "ultra"
+        self.assertIn("max_level ultra is not one of low, medium, high, xhigh, max", self.error())
+        self.route["max_level"], self.route["status"] = "max", "working"
+        self.assertIn("status working is not one of ok, failed, blocked, unchecked", self.error())
+
+    def test_wrong_types(self):
+        self.model["aa_names"] = "claude opus 5.5"
+        self.assertIn("model opus-5.5: aa_names must be a list of names", self.error())
+        self.model["aa_names"], self.model["context_tokens"] = [], "1m"
+        self.assertIn("model opus-5.5: context_tokens must be a whole number", self.error())
+        self.model["context_tokens"], self.model["routes"] = 1000000, {}
+        self.assertIn("model opus-5.5: routes must be a list", self.error())
+
+
+    def test_a_whole_number_written_as_a_decimal_is_fine(self):
+        self.model["context_tokens"] = 1000000.0  # also how JSON reads 1e6
+        self.path.write_text(json.dumps(self.data))
+        m = next(m for m in load_routes(self.path).models if m.key == "opus-5.5")
+        self.assertEqual((m.context_tokens, type(m.context_tokens)), (1000000, int))
+        self.model["context_tokens"] = 1000000.5
+        self.assertIn("context_tokens must be a whole number", self.error())
+
+    def test_a_fixed_effort_route_written_with_nulls_or_an_empty_name_is_fine(self):
+        for option, values in ((None, None), ("", {})):
+            self.route["effort_option"], self.route["effort_values"] = option, values
+            self.path.write_text(json.dumps(self.data))
+            r = next(m for m in load_routes(self.path).models if m.key == "opus-5.5").routes[0]
+            self.assertEqual(options_for(r, "high"), {"fastMode": False}, (option, values))
+            self.assertEqual(r.effort_values, {})
+
+    def test_a_model_needs_a_key_of_its_own(self):
+        self.model["key"] = None
+        self.assertIn("key must be a name", self.error())
+        self.model["key"] = "sonnet-5.5"
+        self.assertEqual(self.error(), "model sonnet-5.5: its key is used by two models")
+
+    def test_more_wrong_types(self):
+        self.route["pool"] = ["a"]
+        self.assertIn("route claudeAgent claude-opus-5-5: pool must be a name", self.error())
+        del self.route["pool"]
+        self.model["vision"] = "false"
+        self.assertIn("model opus-5.5: vision, premium and scarce must be true or false", self.error())
+        self.model["vision"] = True
+        self.data["pools"] = {"claude": {"max_age_s": "5m"}}
+        self.assertEqual(self.error(), "pools: claude max_age_s must be a number")
+        self.data["pools"] = {"claude": 60}
+        self.assertEqual(self.error(), "pools: claude must be an object of settings")
+
+
+class NeverRouteTest(unittest.TestCase):
+    """The never-route rules hold whatever the catalog says: such a route loads as blocked."""
+
+    def load(self, **changes):
+        data = json.loads(ROUTES_JSON.read_text())
+        route = next(m for m in data["models"] if m["key"] == "glm-5.4")["routes"][0]
+        self.assertEqual((route["provider"], route["model"], route["status"]), ("opencode", "opencode-go/glm-5.4", "ok"))
+        route.update(changes)
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "routes.json").write_text(json.dumps(data))
+            routes = load_routes(Path(d) / "routes.json")
+        return next(m for m in routes.models if m.key == "glm-5.4").routes[0]
+
+    def test_ordinary_routes_are_left_alone(self):
+        self.assertEqual((self.load().status, never_route(self.load())), ("ok", ""))
+        self.assertEqual([r for m in _all().models for r in m.routes if never_route(r)], [])
+
+    def test_pay_as_you_go_free_and_orchestrator_models(self):
+        for model in ("opencode/glm-5.4", "openrouter/glm-5.4", "opencode-go/glm-5.4-free",
+                      "opencode-go/glm-contributor"):
+            r = self.load(model=model)
+            self.assertEqual((r.status, r.note), ("blocked", "never routed: not a subscription model"), model)
+        r = self.load(provider="antigravity", model="gemini-pro-orchestrator-2")
+        self.assertEqual(r.status, "blocked")
+        r = self.load(provider="cursor", model="default")
+        self.assertEqual(r.status, "blocked")
+
+    def test_never_route_settings(self):
+        r = self.load(fixed_options={"fastMode": True})
+        self.assertEqual((r.status, r.note), ("blocked", "never routed: fastMode is on"))
+        r = self.load(fixed_options={"ultracode": True})
+        self.assertEqual((r.status, r.note), ("blocked", "never routed: ultracode is on"))
+        values = {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "ultra"}
+        r = self.load(effort_values=values)
+        self.assertEqual((r.status, r.note), ("blocked", "never routed: it sends ultra"))
+
+    def test_an_effort_option_cannot_switch_a_barred_mode_on(self):
+        r = self.load(effort_option="fastMode", effort_values={lvl: True for lvl in LEVELS},
+                      fixed_options={"fastMode": False})
+        self.assertEqual((r.status, r.note), ("blocked", "never routed: fastMode is on"))
+
+    def test_a_second_account_keeps_its_providers_rules(self):
+        r = self.load(provider="cursor_1a2b", pool="cursor-two", model="default")
+        self.assertEqual((r.status, r.note), ("blocked", "never routed: not a subscription model"))
+        r = self.load(provider="opencode_1a2b", pool="opencode-two", model="openrouter/anthropic/claude-opus-5-5")
+        self.assertEqual(r.status, "blocked")
+        self.assertEqual(self.load(provider="opencode_1a2b", pool="opencode-two").status, "ok")
+
+    def test_an_unchecked_one_is_blocked_too_so_setup_never_pings_it(self):
+        self.assertEqual(self.load(model="opencode/glm-5.4", status="unchecked").status, "blocked")
 
 
 if __name__ == "__main__":

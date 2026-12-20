@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -28,7 +29,6 @@ SOURCE_TIMEOUT_S = 5
 USAGE_TTL_S = 900
 CODEX_DAYS = 14
 OPENCODE_URL = "https://opencode.ai/zen/go/v1/usage"
-DEFAULT_SESSIONS = Path.home() / ".codex" / "sessions"
 DEFAULT_SETTINGS = Path.home() / ".t3" / "userdata" / "settings.json"
 OPENCODE_DIR = Path.home() / ".local" / "share" / "opencode"
 
@@ -78,40 +78,71 @@ def _codex_windows(rl: dict) -> List[Window]:
     return out
 
 
-def read_codex(sessions_dir: Path, now: float) -> SubscriptionUsage:
+def codex_session_dirs(env=os.environ) -> List[Path]:
+    """Where Codex keeps session logs: `sessions`, and `archived_sessions`, where a finished session can be moved
+    (T3 Code moves a delegate's there), under $CODEX_HOME or ~/.codex."""
+    home = Path(env["CODEX_HOME"]) if env.get("CODEX_HOME") else Path.home() / ".codex"
+    return [home / "sessions", home / "archived_sessions"]
+
+
+def _codex_reading(f: Path, changed: float):
+    """(when it was taken, windows) for the last usage reading in session file `f`, or None. A line with no
+    timestamp counts as taken when the file last changed."""
+    try:
+        lines = f.read_text(errors="replace").splitlines()
+    except OSError:
+        return None
+    for line in reversed(lines):
+        if "rate_limits" not in line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        rl = _find_rate_limits(event)
+        wins = _codex_windows(rl) if isinstance(rl, dict) else []
+        if wins:
+            try:
+                return _parse_iso(event["timestamp"]), wins
+            except (KeyError, TypeError, ValueError, AttributeError):
+                return changed, wins
+    return None
+
+
+def read_codex(sessions_dirs, now: float) -> SubscriptionUsage:
+    """The newest usage reading in the session logs of the last 14 days, from one folder or several. The newest
+    reading, not the newest file: an old session written to again holds an old reading."""
+    dirs = [sessions_dirs] if isinstance(sessions_dirs, (str, Path)) else list(sessions_dirs)
     cutoff = now - CODEX_DAYS * 86400
     files = []
-    for f in Path(sessions_dir).rglob("*.jsonl"):
-        try:
-            m = f.stat().st_mtime
-        except OSError:
-            continue
-        if m >= cutoff:
-            files.append((m, f))
-    for _, f in sorted(files, key=lambda t: t[0], reverse=True):
-        try:
-            lines = f.read_text(errors="replace").splitlines()
-        except OSError:
-            continue
-        for line in reversed(lines):
-            if "rate_limits" not in line:
-                continue
+    for d in dirs:
+        for f in Path(d).rglob("*.jsonl"):
             try:
-                rl = _find_rate_limits(json.loads(line))
-            except ValueError:
+                m = f.stat().st_mtime
+            except OSError:
                 continue
-            if not isinstance(rl, dict):
-                continue
-            wins = _codex_windows(rl)
-            if wins:
-                return SubscriptionUsage("codex", "ok", wins, "", now)
-    return _unknown("codex", "no recent Codex session", now)
+            if m >= cutoff:
+                files.append((m, f))
+    best = None
+    for changed, f in sorted(files, key=lambda t: t[0], reverse=True):
+        if best is not None and changed + 1 < best[0]:
+            # Last written before the best reading was taken, so it can't hold a newer one. The second's grace is
+            # for filesystems that keep whole seconds, where a file looks older than its last line.
+            break
+        reading = _codex_reading(f, changed)
+        if reading is not None and (best is None or reading[0] > best[0]):
+            best = reading
+    if best is None:
+        return _unknown("codex", "no recent Codex session", now)
+    return SubscriptionUsage("codex", "ok", best[1], "", now)
 
 
 def _parse_iso(s: str) -> float:
     s = s.strip()
     if s.endswith("Z"):
         s = s[:-1] + "+00:00"
+    # Python before 3.11 reads fractions of a second only with 3 or 6 digits; services send from 1 to 9.
+    s = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], s, count=1)
     d = datetime.fromisoformat(s)
     if d.tzinfo is None:
         d = d.replace(tzinfo=timezone.utc)
@@ -360,7 +391,7 @@ Reader = Callable[[float], "SubscriptionUsage | Dict[str, SubscriptionUsage]"]
 def _default_readers() -> Dict[str, Reader]:
     return {
         "claude": read_claude,
-        "codex": lambda now: read_codex(DEFAULT_SESSIONS, now),
+        "codex": lambda now: read_codex(codex_session_dirs(), now),
         "cursor": read_cursor,
         "opencode-go": lambda now: read_opencode_go(DEFAULT_SETTINGS, now),
         "antigravity": read_antigravity,

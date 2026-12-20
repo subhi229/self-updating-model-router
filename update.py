@@ -123,7 +123,9 @@ def update(root, check):
     found = "%d new commit%s from %s" % (behind, "" if behind == 1 else "s", tracking[len("refs/remotes/"):])
     commits = git(root, "-c", "i18n.logOutputEncoding=UTF-8", "log", "--no-show-signature", "--format=- %s",
                   "HEAD..%s" % new)
-    by_hand = "git -C %s pull --ff-only" % shlex.quote(str(root))
+    # The same merge this script runs: unlike `git pull`, it won't overwrite a file git ignores (routes.json).
+    by_hand = "git -C %s merge --ff-only --no-squash --no-overwrite-ignore %s" % (
+        shlex.quote(str(root)), shlex.quote(tracking[len("refs/remotes/"):]))
 
     def not_applied(why):
         print("update available: %s, not applied (%s)\n%s\nUpdate by hand: %s" % (found, why, commits, by_hand))

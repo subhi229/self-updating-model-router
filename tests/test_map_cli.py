@@ -495,5 +495,20 @@ class MapCliTest(unittest.TestCase):
         self.assertNotIn("Gemini Helium", head)
 
 
+    def test_map_with_no_files_still_records_a_models_aa_name(self):
+        """No new models, so nothing to look up: a catalogued model AA now lists must still be matched."""
+        path = self.root / "data" / "aa-latest.json"
+        aa = json.loads(path.read_text())
+        aa["data"] = [x for x in aa["data"] if x not in NEW_ROWS] + [row("Qwen3.8 Max (High)", "Alibaba", "2026-10-01", 45.0)]
+        path.write_text(json.dumps(aa))
+        self.assertEqual(self.run_setup("new").stdout, "")
+        r = self.run_setup("map", "--day", DAY)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("Qwen3.8 Max now matches", r.stdout)
+        self.assertEqual(self.entry("qwen3.8-max")["aa_names"], ["qwen3.8"])
+        r = self.run_setup("map", "--day", DAY)
+        self.assertEqual((r.returncode, r.stdout.strip()), (0, "nothing to add"))
+
+
 if __name__ == "__main__":
     unittest.main()

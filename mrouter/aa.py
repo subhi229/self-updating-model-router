@@ -89,6 +89,19 @@ def normalize_name(name: str) -> str:
     return " ".join(toks)
 
 
+def _run_settings(words: str) -> bool:
+    return all(w in _TRAILING for w in re.findall(r"[a-z]+", words.lower()))
+
+
+def exact_name(name: str) -> str:
+    """A name to match on: lowercased, separators as spaces, parenthesised run settings ("(High)", "(Xhigh, Default
+    Fallback)") dropped. Other words stay, so "Gemini Helium (Lite)" and "Qwen4.2" don't match "Gemini Helium" and
+    "Qwen4.2 Max"."""
+    def group(m: "re.Match[str]") -> str:
+        return " " if _run_settings(m.group(1)) else " %s " % m.group(1)
+    return " ".join(re.sub(r"[-_,]", " ", re.sub(r"\(([^)]*)\)", group, name.lower())).split())
+
+
 def effort_of(name: str) -> Optional[str]:
     """The reasoning effort an AA row was run at, from the parentheses in its name: "Claude Opus 5.5 (Xhigh,
     Default Fallback)" gives "xhigh". None when they give no effort or the row ran without reasoning. Words outside
@@ -148,8 +161,11 @@ def fetch_all(api_key: str, tier: str = "free", opener=urllib.request.urlopen,
             raise AAError(f"AA HTTP {e.code}", status=e.code) from e
         except (urllib.error.URLError, OSError, ValueError) as e:
             raise AAError(f"AA request failed: {type(e).__name__}", status=None) from e
+        # An error sent as a normal answer has no data: taking it for the last page would cut the scores short.
+        if not (isinstance(body, dict) and isinstance(body.get("data"), list)):
+            raise AAError(f"AA page {page} has no data list", status=None)
         raw_tier = body.get("tier", raw_tier)
-        items.extend(body.get("data") or [])
+        items.extend(body["data"])
         pagination = body.get("pagination") or {}
         total = pagination.get("total_pages")
         if not pagination.get("has_more") or (isinstance(total, int) and not isinstance(total, bool)
@@ -161,6 +177,16 @@ def fetch_all(api_key: str, tier: str = "free", opener=urllib.request.urlopen,
     return {"tier": raw_tier,
             "fetched_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
             "data": items}
+
+
+def read_saved(path: Path) -> Optional[Dict[str, Any]]:
+    """The saved AA data at `path`, or None when there is none, it can't be read (a write cut short) or it holds
+    no list of models: the caller fetches again, as if it were missing."""
+    try:
+        raw = json.loads(Path(path).read_text())
+    except (OSError, ValueError):
+        return None
+    return raw if isinstance(raw, dict) and isinstance(raw.get("data"), list) else None
 
 
 def _num(v: Any) -> Optional[float]:

@@ -1,4 +1,5 @@
 import unittest
+from dataclasses import replace
 
 from mrouter.aa import AAModel
 from mrouter.pace import SubscriptionUsage, Window
@@ -669,6 +670,82 @@ class EffortTests(unittest.TestCase):
         self.assertEqual(sorted(got["opus"]), sorted(LEVELS))
         self.assertEqual(got["opus"]["high"].intelligence, 44.0)  # the non-reasoning row is not an effort
         self.assertEqual(got["sol"]["xhigh"].intelligence, 56.0)  # duplicates: the best-scoring row
+
+
+class SharedAANameTests(unittest.TestCase):
+    """AA's "Qwen4 Max" and "Qwen4" both normalize to "qwen4": each model is scored by its own rows."""
+
+    def rows(self):
+        def r(name, intel):
+            return replace(aa(name, intel), base_name="qwen4")
+        return [r("Qwen4 Max (High)", 41.0), r("Qwen4 Max (Low)", 30.0), r("Qwen4 (High)", 75.0), r("Qwen4 (Low)", 70.0)]
+
+    def routes(self, name):
+        m = ModelEntry("q", name, "alibaba", ["qwen4"], True, 1_000_000, False, False,
+                       [route("opencode", "opencode-go/q", option="variant")])
+        return Routes(models=[m], never_route=[])
+
+    def test_the_models_own_rows_score_it(self):
+        self.assertEqual(match_aa(self.routes("Qwen4 Max"), self.rows())["q"].name, "Qwen4 Max (High)")
+        self.assertEqual(match_aa(self.routes("Qwen4"), self.rows())["q"].name, "Qwen4 (High)")
+        efforts = match_efforts(self.routes("Qwen4 Max"), self.rows())["q"]
+        self.assertEqual({e: a.name for e, a in efforts.items()},
+                         {"high": "Qwen4 Max (High)", "low": "Qwen4 Max (Low)"})
+
+    def test_a_name_aa_spells_another_way_keeps_every_row(self):
+        self.assertEqual(match_aa(self.routes("Qwen 4 Maximum"), self.rows())["q"].name, "Qwen4 (High)")
+
+
+    def test_another_name_for_the_same_model_still_scores_it(self):
+        # AA lists Hy4 under two names; each has rows of its own, and both are the model's
+        m = ModelEntry("hy", "Hy4", "tencent", ["hy4", "tencent hy4"], True, 1_000_000, False, False,
+                       [route("opencode", "opencode-go/hy4", option="variant")])
+        rows = [replace(aa("Tencent Hy4 (High)", 71.0), base_name="tencent hy4"),
+                replace(aa("Hy4 (Low)", 35.0), base_name="hy4")]
+        routes = Routes(models=[m], never_route=[])
+        self.assertEqual(match_aa(routes, rows)["hy"].name, "Tencent Hy4 (High)")
+        self.assertEqual(sorted(a.name for a in match_efforts(routes, rows)["hy"].values()),
+                         ["Hy4 (Low)", "Tencent Hy4 (High)"])
+
+    def test_a_variant_named_in_parentheses_is_a_model_of_its_own(self):
+        rows = [replace(aa("Gemini Helium", 77.0), base_name="gemini helium"),
+                replace(aa("Gemini Helium (Lite)", 31.0), base_name="gemini helium")]
+
+        def score(name):
+            m = ModelEntry("h", name, "google", ["gemini helium"], True, 1_000_000, False, False,
+                           [route("antigravity", "gemini-h", "high", "thought_level")])
+            return match_aa(Routes(models=[m], never_route=[]), rows)["h"].intelligence
+        self.assertEqual((score("Gemini Helium"), score("Gemini Helium (Lite)")), (77.0, 31.0))
+
+
+class CouncilLimitTests(unittest.TestCase):
+    def setUp(self):
+        self.routes = catalog()
+
+    def council(self, fable_used):
+        cands = eligible(CODING, "critical", self.routes, aa_for(), "t3")
+        u = dict(scoped_usage(0.10, fable_used), **usage(codex=0.5, antigravity_gemini=0.5))
+        return council(CODING, cands, u, NOW, "t3", difficulty="critical")
+
+    def test_a_member_near_its_limit_gives_way_to_the_vendors_next(self):
+        picks, warnings = self.council(0.40)
+        self.assertEqual((keys(picks), warnings), (["fable", "sol", "neon"], []))
+        picks, warnings = self.council(0.95)  # Fable's own cap is nearly used; Opus has room
+        self.assertEqual((keys(picks), warnings), (["opus", "sol", "neon"], []))
+        self.assertFalse(picks[0].near_limit)
+
+    def test_the_reason_says_when_a_higher_scorer_was_passed_over(self):
+        picks, _ = self.council(0.40)
+        self.assertIn("; top anthropic score; ", picks[0].reason)
+        picks, _ = self.council(0.95)
+        self.assertIn("; top anthropic score clear of its usage limit; ", picks[0].reason)
+        self.assertIn("; top openai score; ", picks[1].reason)
+
+    def test_a_vendor_with_no_member_clear_of_its_limit_warns(self):
+        self.routes.models = [m for m in self.routes.models if m.key != "opus"]
+        picks, warnings = self.council(0.95)
+        self.assertEqual(keys(picks), ["fable", "sol", "neon"])
+        self.assertEqual(warnings, ["Claude Fable is near its usage limit on claude"])
 
 
 if __name__ == "__main__":

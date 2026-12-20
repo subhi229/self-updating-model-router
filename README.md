@@ -115,7 +115,7 @@ A small pool can run dry mid-task before it reaches 90%. Set its own threshold, 
 |---|---|---|
 | Claude | yes, with any per-model cap (Fable's) | your Claude Code login (Keychain on macOS, `~/.claude/.credentials.json` elsewhere) |
 | Codex | yes | local Codex session logs, no network |
-| OpenCode Go | with an API key | OpenCode's usage endpoint |
+| OpenCode Go | with an API key | OpenCode's usage endpoint; [where the key is read from](docs/usage-sources.md#opencode-go) |
 | Antigravity | yes, as two pools | T3 Code's Antigravity sign-in. Gemini models and Claude/GPT models have separate quotas, so they are balanced separately as `antigravity-gemini` and `antigravity-claude-gpt` |
 | Cursor | not yet | counted as neutral (pace 1.0) |
 | A second account | no | its own pool, counted as neutral (pace 1.0); see [Your catalog](#your-catalog-routesjson) |
@@ -294,9 +294,11 @@ Exit codes:
 | Script | Does |
 |---|---|
 | `refresh.py` | Fetches rankings and writes `data/`, `scorecard.md` and `changelog.md`. `--input FILE` re-scores saved data without an API request; `--tier pro` uses a Pro key's benchmarks. |
-| `usage.py` | Prints the pace of each subscription, and of any per-model cap on its own line (`claude (fable)`). `--refresh` skips the 15-minute cache. |
-| `setup_router.py` | `check`, `init`, `list` and `mark`; see Setup. `new` lists released models your `routes.json` lacks. `map FILE…` adds the routes T3 Code offers for them, read from saved `orchestrator_capabilities` results; it never changes existing routes and backs up `routes.json` to `data/` first. |
-| `update.py` | Updates the skill from the git remote you cloned from, fast-forward only; see Updating. `--check` only reports. Exit 0 up to date or updated, 7 update available but not applied, 8 can't check. |
+| `usage.py` | Prints the pace of each subscription, and of any per-model cap on its own line (`claude (fable)`). `--refresh` skips the 15-minute cache. Exit 6 before setup; it reads nothing then. |
+| `setup_router.py` | `check`, `init`, `list` and `mark`; see Setup. `new` lists released models your `routes.json` lacks. `map [FILE…]` adds the routes T3 Code offers for them, read from saved `orchestrator_capabilities` results, and records a new Artificial Analysis name for a model already in the catalog (with no files it does only that). It never changes existing routes and backs up `routes.json` to `data/` first. |
+| `update.py` | Updates the skill from the git remote you cloned from, fast-forward only; see Updating. `--check` only reports. Exit 0 up to date or updated, 7 update available but not applied (or stopped partway; the message says which), 8 can't check. |
+
+Every script that reads `routes.json` stops with exit 1 and one line naming the model and route at fault when it is invalid.
 
 ## Your catalog: `routes.json`
 
@@ -330,8 +332,10 @@ Exit codes:
 - **`effort_values`** maps the router's effort levels to the values the provider accepts. A provider without xhigh maps it to its high value. A route that tops out below max maps max to its top value and sets `max_level` to that level.
 - **`routes`** lists every way to reach the model, such as Claude through Claude Code or through Antigravity. The router chooses between them by usage.
 - **`status`** is set by pinging. Only `ok` routes are used.
+- **Never-route settings can't be switched on here.** A route for a model the router never uses (Cursor Auto, an orchestrator, a pay-as-you-go or free model), with `fastMode` or `ultracode` set to `true`, or sending `ultra` or `ultrathink`, counts as `blocked` whatever its `status` says. `setup_router.py list` leaves it out and `mark` refuses it. The next change to the catalog saves it as `blocked`, with the reason in its `note`. A second account follows its provider's rules.
+- **A mistake in the file is named, not guessed at.** A missing or misspelt field, a value of the wrong kind or a key used by two models stops every script with one line saying which model and route is wrong, and `setup_router.py check` lists it. Changes are written to a temporary file first, so a failed write leaves your catalog as it was.
 - **`pool`** (optional) gives a route its own usage pool. Use it for a second account on a provider, reached through its own T3 provider instance: set `provider` to the instance id and `pool` to a name such as `codex-personal`. The router balances that pool separately from the provider's own. It has no usage reader, so it counts as neutral; `--exclude-subscription` takes its name.
-- **`pools`** (optional, at the top level) sets per-pool limits. `near_limit` is the share of a window that counts as near the limit (default 0.9). `max_age_s` is how old a cached usage reading may be before a pick reads that pool again (default 900). For a pool that one job can drain:
+- **`pools`** (optional, at the top level) sets per-pool limits. `near_limit` is the share of a window that counts as near the limit (default 0.9). `max_age_s` is how old a cached usage reading may be before a pick reads that pool again (default 900, the most: no reading is kept longer than 15 minutes). For a pool that one job can drain:
 
   ```json
   "pools": {"antigravity-claude-gpt": {"near_limit": 0.6, "max_age_s": 60}}
@@ -360,13 +364,21 @@ Exit codes:
 
 The weekly "refresh the router" updates the skill first. `update.py` fetches new commits from the repository you cloned and fast-forwards to them, and the refresh summary lists what changed. If you have edited or committed files in the folder, it leaves the folder as it is and the summary says an update is waiting.
 
-Installed before 2026-12-17? Your copy doesn't have that step yet, so update once by hand. The same command updates at any time:
+Installed before 2026-12-17? Your copy doesn't have that step yet, so update once by hand:
 
 ```bash
 git -C ~/.agents/skills/model-router pull --ff-only
 ```
 
-If git says it can't fast-forward, your copy has commits of its own: merge or rebase them yourself. Without a weekly refresh, the skill only changes when you run that command.
+If git says it can't fast-forward, your copy has commits of its own: merge or rebase them yourself.
+
+After that, this command updates at any time. It prints what changed, or why it didn't update:
+
+```bash
+python3 ~/.agents/skills/model-router/update.py
+```
+
+Without a weekly refresh, the skill only changes when you run it.
 
 Automatic updates run new code from this repository on your machine before you have read it. To get the notice in the refresh summary instead, and update by hand:
 

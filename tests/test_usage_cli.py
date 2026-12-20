@@ -1,4 +1,8 @@
+import subprocess
+import sys
+import tempfile
 import unittest
+from pathlib import Path
 
 import usage
 from mrouter.pace import SubscriptionUsage, Window
@@ -24,6 +28,18 @@ class UsageTableTest(unittest.TestCase):
         self.assertIn("NEAR LIMIT", out[1])
         self.assertIn("NEAR LIMIT", out[2])  # its own threshold, 60%
         self.assertIn("no usage reader", out[3])
+
+
+class UsageCliTest(unittest.TestCase):
+    def test_reads_nothing_before_setup(self):
+        """No catalog, no working routes: no login is read and nothing is sent anywhere."""
+        with tempfile.TemporaryDirectory() as d:
+            r = subprocess.run([sys.executable, str(Path(usage.__file__)), "--root", d], capture_output=True,
+                               text=True, timeout=60)
+            self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+            self.assertIn("not set up", r.stderr)
+            self.assertEqual(r.stdout, "")
+            self.assertEqual(list(Path(d).iterdir()), [])  # not even a usage cache
 
 
 if __name__ == "__main__":
