@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
+from datetime import date, timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .aa import EFFORTS, AAModel, effort_of, vendor_of
@@ -100,19 +101,44 @@ def match_aa(routes: Routes, aa_models: List[AAModel]) -> Dict[str, AAModel]:
     return out
 
 
+# How long before a vendor's newest catalogued model a release still counts as new, so a model added ahead of an
+# older one from the same vendor doesn't hide it.
+NEW_GRACE_DAYS = 30
+
+
+def creator_vendors(routes: Routes, aa_by_key: Dict[str, AAModel]) -> Dict[str, str]:
+    """AA creator names to routes.json vendors, learnt from the catalogued models AA lists, so a creator AA renames
+    keeps its vendor."""
+    entries = {m.key: m for m in routes.models}
+    return {a.creator.lower(): entries[k].vendor.lower() for k, a in aa_by_key.items()}
+
+
+def _days_before(day: str, days: int) -> str:
+    try:
+        return (date.fromisoformat(day) - timedelta(days=days)).isoformat()
+    except ValueError:
+        return day
+
+
 def new_models(routes: Routes, aa_models: List[AAModel], aa_by_key: Dict[str, AAModel]) -> List[AAModel]:
-    """The best row of each AA model from a routes.json vendor that isn't catalogued and is newer than that vendor's
-    newest matched model, in AA order. A vendor with no matched model has no baseline and is skipped."""
+    """The best row of each AA model from a routes.json vendor that isn't catalogued and was released after that
+    vendor's newest catalogued model, or up to NEW_GRACE_DAYS before it, in AA order. A vendor with no catalogued
+    model AA lists has no baseline and is skipped."""
     vendors = {m.vendor.lower() for m in routes.models}
+    learnt = creator_vendors(routes, aa_by_key)
     known = {n for m in routes.models for n in m.aa_names}
+
+    def vendor(a: AAModel) -> str:
+        return learnt.get(a.creator.lower()) or vendor_of(a.creator)
+
     newest: Dict[str, str] = {}
     for a in aa_by_key.values():
-        v = vendor_of(a.creator)
-        newest[v] = max(newest.get(v, ""), a.release_date)
+        newest[vendor(a)] = max(newest.get(vendor(a), ""), a.release_date)
+    since = {v: _days_before(d, NEW_GRACE_DAYS) for v, d in newest.items()}
     best: Dict[str, AAModel] = {}
     for a in aa_models:
-        v = vendor_of(a.creator)
-        if v in vendors and v in newest and a.release_date > newest[v] and a.base_name not in known:
+        v = vendor(a)
+        if v in vendors and v in since and a.release_date > since[v] and a.base_name not in known:
             prev = best.get(a.base_name)
             if prev is None or (a.intelligence or -1.0) > (prev.intelligence or -1.0):
                 best[a.base_name] = a

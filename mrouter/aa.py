@@ -66,7 +66,7 @@ CREATOR_VENDOR = {
     "moonshot ai": "moonshot", "moonshot": "moonshot", "z ai": "zhipu", "zhipu ai": "zhipu",
     "zhipu": "zhipu", "alibaba": "alibaba", "qwen": "alibaba", "minimax": "minimax",
     "xiaomi": "xiaomi", "tencent": "tencent", "deepseek": "deepseek", "meituan": "meituan",
-    "longcat": "meituan"}
+    "longcat": "meituan", "kimi": "moonshot", "spacexai": "xai", "spacex ai": "xai", "z.ai": "zhipu"}
 
 
 def vendor_of(creator: str) -> str:

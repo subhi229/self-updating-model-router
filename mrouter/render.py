@@ -123,5 +123,5 @@ def render_changelog_entry(day: str, diffs: List[str], unmatched: List[str], new
     L += [f"- {d}" for d in diffs] or ["- none"]
     L += ["", "Unmatched routes.json models: " + (", ".join(unmatched) or "none")]
     if new_aa_names:
-        L += ["", "New AA models, candidates to add to routes.json: " + ", ".join(new_aa_names)]
+        L += ["", "New AA models not in routes.json yet: " + ", ".join(new_aa_names)]
     return "\n".join(L) + "\n"

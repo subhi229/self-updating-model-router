@@ -338,7 +338,7 @@ Exit codes:
   ```
 
   `setup_router.py check` notes a name here that matches no pool.
-- **New models are added for you** in T3 Code. When Gemini Helium ships, the next refresh ranks it, asks T3 Code which of your providers offer it, and adds an entry with a route for each. The ping then marks each route ok or failed. The entry copies vision, context and the premium flag from the model's family, or from the vendor's newest model when the family is new. When a provider serves a newer version under an old model id, the entry is scored as the newer one. A model no provider offers yet stays in `scorecard.md`, marked "not in routes.json", until one does. On other hosts, or to add a model yourself, copy an entry and change its fields.
+- **New models are added for you** in T3 Code. When Gemini Helium ships, the next refresh ranks it, asks T3 Code which of your providers offer it, and adds an entry with a route for each. The ping then marks each route ok or failed. The entry takes vision and context from the model's family, or from the vendor's newest model when the family is new, and is premium only if its family is. When a provider serves a newer version under a model's only route id, the entry becomes that version. A model no provider offers yet stays in `scorecard.md`, marked "not in routes.json", until one does. Mapping never removes or changes routes: to keep a model out, mark its routes `blocked` instead of deleting its entry. On other hosts, or to add a model yourself, copy an entry and change its fields.
 
 ## Privacy and network calls
 

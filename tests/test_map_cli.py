@@ -168,7 +168,7 @@ class MapCliTest(unittest.TestCase):
         r = self.route("claude-fable-5.3", "claudeAgent")
         self.assertEqual(r["effort_values"],
                          {"low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max"})
-        self.assertEqual((r["max_level"], r["fixed_options"]), ("max", {"fastMode": False}))
+        self.assertEqual((r["max_level"], r["fixed_options"]), ("max", {"ultracode": False, "fastMode": False}))
 
     def test_missing_levels_take_the_nearest_lower_value(self):
         self.map(QWEN)
@@ -194,14 +194,23 @@ class MapCliTest(unittest.TestCase):
         self.assertEqual((r["max_level"], r["status"]), ("high", "unchecked"))
         self.assertEqual(self.route("qwen4-max", "opencode")["status"], "ok")
 
-    def test_newer_snapshot_under_a_catalogued_id_becomes_an_aa_name(self):
+    def test_newer_version_under_a_models_only_route_takes_over_the_entry(self):
         out = self.map(QWEN)
         m = self.entry("qwen3.8-flash")
-        self.assertEqual(m["aa_names"], ["qwen3.8 flash", "qwen3.8 flash next", "qwen3.8 flash 1214"])
-        self.assertEqual(len(m["routes"]), 1)
-        self.assertEqual(m["routes"][0]["status"], "ok")
+        self.assertEqual((m["name"], m["aa_names"]), ("Qwen3.8 Flash 1214", ["qwen3.8 flash 1214"]))
+        self.assertEqual([(r["model"], r["status"]) for r in m["routes"]], [("opencode-go/qwen3.8-flash", "ok")])
         self.assertIsNone(self.entry("qwen3.8-flash-1214"))
-        self.assertIn("Qwen3.8 Flash 1214", out)
+        self.assertIn("Qwen3.8 Flash is now Qwen3.8 Flash 1214", out)
+
+    def test_relabelled_route_of_a_model_with_other_routes_is_left_alone(self):
+        before = self.entry("gpt-6.3-astra")
+        out = self.map(capabilities(
+            provider("codex", [offer("gpt-6.3-astra", "GPT-6.4 Astra", opt("reasoningEffort", "low", "high"))]),
+            provider("codex_1a2b", [offer("gpt-6.4-astra", "GPT-6.4 Astra", opt("reasoningEffort", "low", "high"))],
+                     driver="codex")))
+        self.assertEqual(self.entry("gpt-6.3-astra"), before)
+        self.assertEqual([r["provider"] for r in self.entry("gpt-6.4-astra")["routes"]], ["codex_1a2b"])
+        self.assertIn("not changed", out)
 
     def test_second_account_routes_copy_its_pool(self):
         self.map(*GPT)
@@ -227,7 +236,81 @@ class MapCliTest(unittest.TestCase):
         self.assertIsNone(self.entry("gemini-krypton"))
         self.assertIn("skipped cursor: 2 offers for Gemini Krypton (gemini-krypton, gemini-krypton-exp)", out)
         unmapped = next(l for l in out.splitlines() if l.startswith("still unmapped: "))
-        self.assertIn("Gemini Krypton", unmapped)
+        self.assertNotIn("Gemini Krypton", unmapped)  # the skipped line explains it
+
+    def add_rows(self, *rows):
+        path = self.root / "data" / "aa-latest.json"
+        aa = json.loads(path.read_text())
+        aa["data"] += list(rows)
+        path.write_text(json.dumps(aa))
+
+    def test_mapping_a_newer_model_keeps_older_new_ones_listed(self):
+        self.map(capabilities(provider("cursor", [offer("gemini-krypton", "Gemini Krypton")])))
+        listed = self.run_setup("new").stdout.splitlines()
+        self.assertIn("Gemini Helium", listed)
+        self.assertNotIn("Gemini Krypton", listed)
+
+    def test_vendor_learnt_from_catalogued_models(self):
+        """AA renames creators (Moonshot AI became Kimi): a creator whose models are catalogued keeps its vendor."""
+        path = self.root / "data" / "aa-latest.json"
+        aa = json.loads(path.read_text())
+        for r in aa["data"]:
+            if r["model_creator"]["name"] == "Moonshot AI":
+                r["model_creator"]["name"] = "Moonshot Labs"
+        aa["data"].append(row("Kimi K4 (High)", "Moonshot Labs", "2026-12-11", 50.0))
+        path.write_text(json.dumps(aa))
+        self.assertIn("Kimi K4", self.run_setup("new").stdout.splitlines())
+        self.map(capabilities(provider("opencode", [offer("opencode-go/kimi-k4", "Kimi K4")])))
+        self.assertEqual(self.entry("kimi-k4")["vendor"], "moonshot")
+
+    def test_catalogued_model_gains_its_aa_name(self):
+        self.add_rows(row("Qwen3.8 Max (High)", "Alibaba", "2026-12-18", 45.0))
+        self.assertIn("Qwen3.8 Max", self.run_setup("new").stdout.splitlines())
+        out = self.map(capabilities(provider("cursor", [offer("qwen3.8-max", "Qwen3.8 Max")])))
+        m = self.entry("qwen3.8-max")
+        self.assertEqual(m["aa_names"], ["qwen3.8"])  # AA's name without its trailing "Max", as for every entry
+        self.assertEqual(sorted(r["provider"] for r in m["routes"]), ["cursor", "opencode"])
+        self.assertNotIn("Qwen3.8 Max", self.run_setup("new").stdout.splitlines())
+        self.assertIn("Qwen3.8 Max", out)
+
+    def test_contributor_label_is_never_routed(self):
+        self.map(capabilities(provider("cursor", [offer("gemini-helium", "Gemini Helium (Contributor)")])))
+        self.assertIsNone(self.entry("gemini-helium"))
+
+    def test_only_opencode_go_models_on_opencode(self):
+        self.map(capabilities(provider("opencode", [offer("openrouter/google/gemini-helium", "Gemini Helium")])))
+        self.assertIsNone(self.entry("gemini-helium"))
+
+    def test_effort_comes_from_the_effort_option(self):
+        self.map(capabilities(provider("codex", [offer("gpt-6.4-astra", "GPT-6.4 Astra", opt("verbosity", "low", "medium", "high"),
+                                                       opt("reasoningEffort", "low", "high"))])))
+        r = self.route("gpt-6.4-astra", "codex")
+        self.assertEqual(r["effort_option"], "reasoningEffort")
+        self.assertEqual(r["effort_values"], {"low": "low", "medium": "low", "high": "high", "xhigh": "high", "max": "high"})
+
+    def test_offer_defaulting_to_a_never_route_setting_is_skipped(self):
+        out = self.map(capabilities(provider("claudeAgent", [offer("claude-fable-5-3", "Claude Fable 5.3",
+                                                                   {"id": "effort", "values": ["ultrathink"], "default": "ultrathink"})])))
+        self.assertIsNone(self.entry("claude-fable-5.3"))
+        self.assertIn("skipped claudeAgent claude-fable-5-3", out)
+
+    def test_variant_labels_stay_apart(self):
+        self.add_rows(row("Qwen4.2 Max (High)", "Alibaba", "2026-12-12", 47.0))
+        self.map(capabilities(provider("cursor", [offer("gemini-helium-lite", "Gemini Helium (Lite)")]),
+                              provider("opencode", [offer("opencode-go/qwen4.2", "Qwen4.2")])))
+        self.assertIsNone(self.entry("gemini-helium"))
+        self.assertIsNone(self.entry("qwen4.2-max"))
+
+    def test_context_window_caps_the_new_entry(self):
+        self.map(capabilities(provider("cursor", [offer("gemini-helium", "Gemini Helium", opt("contextWindow", "128k", "256k"))])))
+        self.assertEqual(self.entry("gemini-helium")["context_tokens"], 256000)
+
+    def test_malformed_offers_are_ignored(self):
+        bad = capabilities(provider("cursor", [None, {"id": 5}, "x", {"id": "gemini-helium", "label": "Gemini Helium",
+                                                                        "options": [None, {"values": ["high"]}, "y"]}]))
+        self.map(bad, FABLE)
+        self.assertIsNotNone(self.entry("claude-fable-5.3"))
+        self.assertIsNone(self.route("gemini-helium", "cursor")["effort_option"])
 
     def test_second_run_changes_nothing_and_backs_up_once(self):
         self.map(HELIUM, FABLE, QWEN, *GPT)
