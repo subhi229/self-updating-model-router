@@ -27,8 +27,7 @@ sys.path.insert(0, str(ROOT))
 
 from mrouter.aa import display_name, find_api_key, parse_models, read_saved  # noqa: E402
 from mrouter.files import locked, write_atomic  # noqa: E402
-from mrouter.mapping import LOOKED_UP, learn_aa_names, looked_up, map_offers  # noqa: E402
-from mrouter.policy import match_aa, new_models  # noqa: E402
+from mrouter.mapping import LOOKED_UP, looked_up, map_offers, new_now  # noqa: E402
 from mrouter.routes import (STATUSES, RoutesError, effort_value, load_or_exit, load_routes, never_route,  # noqa: E402
                             options_for, save_routes)
 from mrouter.usage_sources import POOLS  # noqa: E402
@@ -120,9 +119,7 @@ def _aa_models(root: Path):
 
 def cmd_new(root: Path) -> int:
     _, routes = _routes(root)
-    models = _aa_models(root)
-    learn_aa_names(routes, models)  # as map does first, in memory only
-    for a in new_models(routes, models, match_aa(routes, models)):
+    for a in new_now(routes, _aa_models(root)):
         print(display_name(a.name))
     return 0
 

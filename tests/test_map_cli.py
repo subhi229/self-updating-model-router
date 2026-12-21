@@ -8,13 +8,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from mrouter.aa import parse_models
+from mrouter.mapping import to_look_up
+from mrouter.routes import load_routes
+
 MR = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(MR))
-
-from mrouter.aa import parse_models  # noqa: E402
-from mrouter.mapping import to_look_up  # noqa: E402
-from mrouter.routes import load_routes  # noqa: E402
-
 FIXTURES = MR / "tests" / "fixtures"
 DAY = "2026-12-20"
 NOON = 1797768000  # 2026-12-20T12:00:00Z
@@ -130,7 +128,7 @@ class MapCliTest(unittest.TestCase):
     def pick(self, *args, now=NOON):
         r = subprocess.run([sys.executable, str(MR / "pick.py"), "--root", str(self.root), "--now", str(now),
                             "--type", "coding", "--difficulty", "hard", *args],
-                           capture_output=True, text=True, timeout=60, env=self.env)
+                           capture_output=True, text=True, timeout=60, env=dict(self.env, TZ="UTC"))
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
 
