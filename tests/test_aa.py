@@ -190,5 +190,51 @@ class AATests(unittest.TestCase):
             self.assertEqual(aa.get_api_key(dict(env, AA_API_KEY="envkey"), run=boom), "envkey")
 
 
+def item(name, cost=None, out_price=10.0, speed=None, seconds=None):
+    v3 = {"mean_output_tokens_per_second": speed}
+    if seconds is not None:
+        v3["time_per_task_seconds"] = seconds
+    return {"id": name, "name": name, "slug": name, "evaluations": {},
+            "pricing": {"price_1m_input_tokens": 2.0, "price_1m_output_tokens": out_price},
+            "artificial_analysis_intelligence_index_cost": {"cost_per_task": {"total_cost": cost}} if cost else None,
+            "performance_v3": v3}
+
+
+def parsed(*items):
+    return {m.name: m for m in aa.parse_models({"data": list(items)})}
+
+
+class TimingTest(unittest.TestCase):
+    def test_exact_time_per_task_is_read(self):
+        m = parsed(item("A", cost=1.0, speed=50.0, seconds=300.0))["A"]
+        self.assertEqual((m.task_seconds, m.time_estimated), (300.0, False))
+
+    def test_time_is_estimated_from_cost_price_and_speed(self):
+        # 1.00 USD per task at 10 USD per million output tokens is 100,000 tokens; at 50 tokens a second, 2,000 seconds
+        m = parsed(item("A", cost=1.0, out_price=10.0, speed=50.0))["A"]
+        self.assertEqual((m.task_seconds, m.time_estimated), (2000.0, True))
+
+    def test_no_estimate_without_a_real_cost_per_task(self):
+        # the fixed-token cost fallback says nothing about how long a task runs
+        m = parsed(item("A", cost=None, speed=50.0))["A"]
+        self.assertTrue(m.cost_estimated)
+        self.assertIsNone(m.task_seconds)
+
+    def test_no_estimate_from_a_zero_or_missing_speed_or_price(self):
+        for kw in ({"speed": 0}, {"speed": None}, {"out_price": 0}, {"out_price": None}):
+            self.assertIsNone(parsed(item("A", cost=1.0, **kw))["A"].task_seconds, kw)
+
+    def test_estimates_are_not_mixed_with_exact_times(self):
+        got = parsed(item("A", cost=1.0, speed=50.0, seconds=300.0), item("B", cost=1.0, speed=50.0))
+        self.assertEqual((got["A"].task_seconds, got["B"].task_seconds), (300.0, None))
+        self.assertFalse(got["B"].time_estimated)
+
+    def test_a_row_with_no_timing_data_has_no_time(self):
+        # rows saved before timing was read, or a tier that sends none
+        for v3 in (None, {}, "n/a", {"time_per_task_seconds": 0}, {"time_per_task_seconds": True}):
+            m = parsed(dict(item("A", cost=1.0), performance_v3=v3))["A"]
+            self.assertEqual((m.task_seconds, m.time_estimated), (None, False), v3)
+
+
 if __name__ == "__main__":
     unittest.main()
