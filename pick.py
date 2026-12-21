@@ -119,6 +119,8 @@ def main():
     ap.add_argument("--now", type=float)  # tests: fixed clock, no usage refresh, no auto-refresh
     ap.add_argument("--no-auto-refresh", action="store_true")
     args = ap.parse_args()
+    if args.model is not None and not args.model.strip():
+        ap.error("--model needs a model name")
     if args.effort and not args.model:
         ap.error("--effort needs --model: ranked picks choose their own effort")
     if args.faster and args.council:
