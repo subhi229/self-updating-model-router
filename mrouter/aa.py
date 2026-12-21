@@ -58,6 +58,10 @@ class AAModel:
     price_in: Optional[float]
     price_out: Optional[float]
     release_date: str = ""
+    # Seconds AA's benchmark tasks take the model, each on average. Estimated ones run several times too long:
+    # only the ratio between two of them means anything, and one is never compared with an exact time.
+    task_seconds: Optional[float] = None
+    time_estimated: bool = False
 
 
 # AA creator names, lowercased, to routes.json vendors.
@@ -193,15 +197,41 @@ def _num(v: Any) -> Optional[float]:
     return float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
+def _above_zero(v: Any) -> Optional[float]:
+    n = _num(v)
+    return n if n is not None and n > 0 else None
+
+
+def _performance(it: Dict[str, Any]) -> Dict[str, Any]:
+    v3 = it.get("performance_v3")
+    return v3 if isinstance(v3, dict) else {}
+
+
+def _exact_seconds(it: Dict[str, Any]) -> Optional[float]:
+    """AA's own time per task. Only the paid data has it."""
+    return _above_zero(_performance(it).get("time_per_task_seconds"))
+
+
 def parse_models(raw: Dict[str, Any]) -> List[AAModel]:
     out: List[AAModel] = []
-    for it in raw.get("data", []):
+    items = raw.get("data", [])
+    # Where AA timed any row, a row it didn't time goes without: an estimate beside exact times would be compared
+    # with them.
+    timed = any(_exact_seconds(it) is not None for it in items)
+    for it in items:
         ev = it.get("evaluations") or {}
         pricing = it.get("pricing") or {}
         p_in = _num(pricing.get("price_1m_input_tokens"))
         p_out = _num(pricing.get("price_1m_output_tokens"))
         cost = _num((((it.get("artificial_analysis_intelligence_index_cost") or {})
                       .get("cost_per_task")) or {}).get("total_cost"))
+        seconds, speed = _exact_seconds(it), _above_zero(_performance(it).get("mean_output_tokens_per_second"))
+        time_estimated = False
+        if seconds is None and not timed and _above_zero(cost) and _above_zero(p_out) and speed:
+            # The task's cost at the output price is roughly its output tokens; at the output speed, its time.
+            # Input tokens are in the cost too, so this runs long.
+            seconds = cost * 1e6 / p_out / speed
+            time_estimated = True
         estimated = False
         if cost is None and p_in is not None and p_out is not None:
             cost = (p_in * ESTIMATE_INPUT_TOKENS + p_out * ESTIMATE_OUTPUT_TOKENS) / 1e6
@@ -216,5 +246,5 @@ def parse_models(raw: Dict[str, Any]) -> List[AAModel]:
             benchmarks={k: float(v) for k, v in ev.items()
                         if k not in _EXCLUDED_EVAL_KEYS and _num(v) is not None},
             cost_per_task=cost, cost_estimated=estimated, price_in=p_in, price_out=p_out,
-            release_date=it.get("release_date") or ""))
+            release_date=it.get("release_date") or "", task_seconds=seconds, time_estimated=time_estimated))
     return out

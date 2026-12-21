@@ -104,6 +104,26 @@ Each task type is scored from a different part of the Artificial Analysis data:
 
 The Pro columns apply once you run `python3 refresh.py --tier pro` with a Pro key. Later refreshes, including the automatic ones, keep using that tier.
 
+### Speed, on request
+
+The router weighs how well a model scores on the kind of task first, then usage and cost. It never gives up score for speed by itself. Speed is the third thing it can weigh, and you turn it on by asking: say you need the work fast, or give a deadline minutes away, and your agent passes `--faster`.
+
+- **What changes.** The router works out the usual pick, then takes the best-scoring model and effort that is at least 1.5 times faster than it. It gives up at most 10 points on routine work, 6 on hard or critical work and 5 on quick work. Often the faster pick is the same model one or two effort levels down.
+- **Efforts.** From medium up to the difficulty's top effort, so critical work may run below xhigh. Low stays for quick work only, and max is never picked.
+- **The pick says what it traded** (numbers made up):
+
+  ```text
+  coding/critical → GPT-6.2 Astra via codex (gpt-6.2-astra) options {"reasoningEffort": "high"} — score 70 (overall, at high); 2.1x faster than Claude Opus 5.5 at xhigh, 3 points lower; codex pace 0.45
+  ```
+
+- **Equal scores** go to the subscription with the lower pace, then to the faster model.
+- **When nothing qualifies,** the usual pick stands and a warning says why: no model is that much faster within the point limit, or the usual pick has no timing.
+- **Near a usage limit.** A faster option on a subscription near its usage limit is left out while another qualifies. When none does, the best of them is picked and a warning says it is near its limit.
+- **Where the times come from.** Artificial Analysis times each model on its own test tasks, and the times arrive with the scores, in the same API requests. Pro-tier data (`refresh.py --tier pro`) carries the time per task, and the router reads it. The free data leaves it out, so the router estimates it from three figures the free data has: what a task costs, the output price and the output speed. The estimate counts the whole cost of a task as output, so it runs long. Only the ratio between two estimates is used, the pick says `about 2.1x faster … (estimated)`, and an estimate is never compared with an exact time. A ratio of estimates is still rough: a pick shown as about 1.5x faster may be closer to even. With the free data, a model with no published task cost (mostly older ones) has no time.
+- **A time counts only at the effort it was measured at.** A model timed at high and at max has no known time at xhigh, and a route that sets no effort has none for a model timed at several efforts. A model with no time can't be the faster option, and when the usual pick has none it stands. A model timed once, with no effort named, keeps that time at any effort.
+- **No finish time is promised.** The times are for Artificial Analysis's tasks, not yours. They show which model is faster, not when your task will be done.
+- **Not for councils or named models.** A model you name runs as named. Ask for a lower effort (`--effort`) if you want it quicker.
+
 ## Balancing your subscriptions
 
 For each subscription the router computes a **pace**: the fraction of the quota used, divided by the fraction of the window that has passed. A pace of 1.0 is on track, 0.5 is under-used and 2.0 is burning too fast. Among models of similar quality, it picks the one on the lowest-paced subscription. A subscription at 90% or more of any window is skipped while others can take the work.
@@ -237,6 +257,7 @@ Routing: coding/hard → GPT-6.2 Astra via codex (gpt-6.2-astra) options {"reaso
 | `$model-router` | usage table, scorecard date and the current picks for every task type |
 | `$model-router review this supplier contract` | shows the pick, alternates and usage, then asks whether to run it |
 | `$model-router review this contract and do it` | picks and delegates straight away |
+| "…and I need it in ten minutes" | your agent asks for a [faster pick](#speed-on-request) and tells you what it gave up |
 | "refresh the router" | updates the skill, fresh scores, adds new models, pings every model, reports changes |
 | "set up the model router" | the setup above |
 
@@ -276,6 +297,7 @@ antigravity-claude-gpt ok       pace 0.10  5h 0% (resets 2026-12-10)  weekly 5% 
 | `--effort LEVEL` | with `--model`: run at `low`, `medium`, `high`, `xhigh` or `max` instead of the difficulty's effort |
 | `--vision` | must see images |
 | `--min-context TOKENS` | needs a large context window |
+| `--faster` | the user asked for speed: the best-scoring model and effort at least 1.5 times faster than the usual pick ([Speed, on request](#speed-on-request)). Not with `--council` or `--model` |
 | `--exclude-subscription S` | skip `claude`, `codex`, `cursor`, `opencode-go`, `antigravity` (both pools), `antigravity-gemini`, `antigravity-claude-gpt`, or a pool a route names in `routes.json` |
 | `--json` | machine-readable output |
 | `--no-auto-refresh` | never fetch scores during this pick (or set `MODEL_ROUTER_NO_AUTO_REFRESH=1`) |
@@ -289,6 +311,8 @@ Exit codes:
 | 4 | no ranking data |
 | 5 | no eligible model |
 | 6 | not set up |
+
+In `--json`, `faster` says whether `--faster` was passed, and a faster pick carries `speedup` (how many times faster than the usual pick) and `speed_estimated`.
 
 With `--env t3`, a pick ends with `new models: NAME, …` when the rankings list models your catalog lacks that nobody has looked up in the last 7 days (`new_models` in `--json`). Your agent adds them; see [How the rankings stay current](#how-the-rankings-stay-current).
 
