@@ -357,6 +357,95 @@ class PickCliTest(unittest.TestCase):
         r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", "glm-5.4", "--min-context", "500000")
         self.assertNotIn("warning: GLM-5.4", r.stdout)
 
+    def edit_rows(self, change):
+        """Change each saved AA row in this test's data: change(row) edits it in place."""
+        path = self.root / "data/aa-latest.json"
+        raw = json.loads(path.read_text())
+        for it in raw["data"]:
+            change(it)
+        path.write_text(json.dumps(raw))
+
+    def add_timing(self, seconds_for):
+        """Made-up exact times per task, as the paid data has them: seconds_for(row name) -> seconds or None."""
+        def change(it):
+            if seconds_for(it["name"]) is not None:
+                it["performance_v3"] = {"time_per_task_seconds": seconds_for(it["name"])}
+        self.edit_rows(change)
+
+    def critical(self, *args):
+        return self.run_pick("--type", "coding", "--difficulty", "critical", *args)
+
+    def slow_normal_pick(self):
+        """The critical pick takes 3000 s a task and every other model 300 s. Returns its name."""
+        base = json.loads(self.critical("--json").stdout)["picks"][0]["model_name"]
+        self.add_timing(lambda name: 3000.0 if name.startswith(base) else 300.0)
+        return base
+
+    def test_faster_without_timing_keeps_the_pick_and_warns(self):
+        normal = self.run_pick("--type", "coding", "--difficulty", "hard")
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--faster")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.stdout.splitlines()[:2], normal.stdout.splitlines()[:2])
+        self.assertIn("warning: no faster pick: no timing for GPT-6.2 Astra at high\n", r.stdout)
+
+    def test_faster_names_the_trade(self):
+        normal = json.loads(self.critical("--json").stdout)["picks"][0]
+        base = self.slow_normal_pick()
+        r = self.critical("--faster", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        pick = out["picks"][0]
+        self.assertTrue(out["faster"])
+        self.assertNotEqual(pick["model_name"], base)
+        self.assertEqual((pick["speedup"], pick["speed_estimated"]), (10.0, False))
+        lower = round(normal["score"]) - round(pick["score"])
+        self.assertTrue(0 < lower <= 6, lower)
+        self.assertIn("; 10.0x faster than %s at xhigh, %d points lower; " % (base, lower), pick["reason"])
+        self.assertNotIn("no faster pick", " ".join(out["warnings"]))
+
+    def test_faster_text_line_states_the_trade(self):
+        base = self.slow_normal_pick()
+        lines = self.critical("--faster").stdout.splitlines()
+        self.assertRegex(lines[0], r"^coding/critical → .* — score \d+ \(overall\); 10\.0x faster than %s at xhigh, "
+                                   r"\d points lower; " % base)
+        self.assertNotIn(base, lines[0].split(" via ")[0])
+        self.assertTrue(lines[1].startswith("alternates: "), lines[1])
+
+    def test_faster_with_estimated_times_says_so(self):
+        base = json.loads(self.critical("--json").stdout)["picks"][0]["model_name"]
+
+        def change(it):  # the free data: an output speed and no time per task
+            it["performance_v3"] = {"mean_output_tokens_per_second": 1.0 if it["name"].startswith(base) else 1000.0}
+        self.edit_rows(change)
+        pick = json.loads(self.critical("--faster", "--json").stdout)["picks"][0]
+        self.assertNotEqual(pick["model_name"], base)
+        self.assertTrue(pick["speed_estimated"])
+        self.assertGreaterEqual(pick["speedup"], 1.5)
+        self.assertRegex(pick["reason"], r"; about [\d.]+x faster than %s at xhigh \(estimated\), " % base)
+
+    def test_faster_with_count(self):
+        self.slow_normal_pick()
+        out = json.loads(self.critical("--faster", "--count", "2", "--json").stdout)
+        self.assertEqual([p["speedup"] for p in out["picks"]], [10.0, 10.0])
+        self.assertEqual(len({p["subscription"] for p in out["picks"]}), 2)
+
+    def test_a_normal_pick_ignores_timing(self):
+        before = self.critical().stdout
+        self.slow_normal_pick()
+        self.assertEqual(self.critical().stdout, before)
+        out = json.loads(self.critical("--json").stdout)
+        self.assertFalse(out["faster"])
+        self.assertEqual((out["picks"][0]["speedup"], out["picks"][0]["speed_estimated"]), (None, False))
+
+    def test_faster_is_refused_with_a_council_or_a_named_model(self):
+        for extra, words in ((["--council"], "--faster can't be used with --council"),
+                             (["--model", "Gemini"], "--faster can't be used with --model: lower a named model's "
+                                                     "effort with --effort")):
+            r = self.run_pick("--type", "coding", "--difficulty", "hard", "--faster", *extra)
+            self.assertEqual(r.returncode, 2, extra)
+            self.assertIn(words + "\n", r.stderr)
+            self.assertEqual(r.stdout, "")
+
 
 class AutoRefreshTest(unittest.TestCase):
     """pick.py re-fetches old scores itself; these tests stub the refresh so no network call is made."""

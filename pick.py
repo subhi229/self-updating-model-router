@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Pick a model for delegated work. Usage: pick.py --type T --difficulty D [options]
+--faster, when the user asks for speed, moves the pick to a faster model and effort and says what it gives up.
 Exit codes: 0 ok, 3 named model unavailable or ambiguous, 4 no AA data, 5 no eligible candidates, 6 not set up."""
 from __future__ import annotations
 
@@ -19,8 +20,8 @@ sys.path.insert(0, str(ROOT))
 from mrouter.aa import parse_models, read_saved  # noqa: E402
 from mrouter.mapping import LOOKED_UP, to_look_up  # noqa: E402
 from mrouter.pace import subscription_pace  # noqa: E402
-from mrouter.policy import (DIFFICULTIES, ENVS, choose, council, council_difficulty, eligible,  # noqa: E402
-                            match_aa, match_efforts, named_pick, ok_routes)
+from mrouter.policy import (DIFFICULTIES, ENVS, choose, choose_faster, council, council_difficulty,  # noqa: E402
+                            eligible, match_aa, match_efforts, named_pick, ok_routes)
 from mrouter.routes import LEVELS, load_or_exit, pool_of, routed_subscriptions  # noqa: E402
 from mrouter.scoring import TASK_TYPES  # noqa: E402
 from mrouter.usage_sources import (POOLS, POOLS_OF, SUBSCRIPTIONS, _from_dict, cached_usage,  # noqa: E402
@@ -106,6 +107,8 @@ def main():
     ap.add_argument("--council", action="store_true")
     ap.add_argument("--model")
     ap.add_argument("--effort", choices=LEVELS)  # with --model: run at this effort instead of the difficulty's
+    # the user asked for speed: the best-scoring model and effort well faster than the normal pick
+    ap.add_argument("--faster", action="store_true")
     ap.add_argument("--env", choices=ENVS, default="t3")
     ap.add_argument("--vision", action="store_true")
     ap.add_argument("--min-context", type=int, default=0)
@@ -118,6 +121,10 @@ def main():
     args = ap.parse_args()
     if args.effort and not args.model:
         ap.error("--effort needs --model: ranked picks choose their own effort")
+    if args.faster and args.council:
+        ap.error("--faster can't be used with --council")
+    if args.faster and args.model:
+        ap.error("--faster can't be used with --model: lower a named model's effort with --effort")
 
     root = args.root
     now = args.now if args.now is not None else time.time()
@@ -185,8 +192,8 @@ def main():
             picks, w = council(task, cands, usage, now, args.env, exclude_subscriptions=excl,
                                difficulty=difficulty)
         else:
-            picks, alternates, w = choose(task, difficulty, cands, usage, now, args.env,
-                                          count=args.count, exclude_subscriptions=excl)
+            picks, alternates, w = (choose_faster if args.faster else choose)(
+                task, difficulty, cands, usage, now, args.env, count=args.count, exclude_subscriptions=excl)
         warnings.extend(w)
         if not picks:
             fail(5, "no eligible candidates for %s/%s" % (args.type, difficulty))
@@ -200,7 +207,7 @@ def main():
 
     if args.json:
         print(json.dumps({
-            "task": args.type, "difficulty": difficulty, "env": args.env,
+            "task": args.type, "difficulty": difficulty, "env": args.env, "faster": args.faster,
             "picks": [asdict(p) for p in picks], "alternates": [asdict(p) for p in alternates],
             "usage": {k: {"status": u.status, "pace": subscription_pace(u, now), "detail": u.detail}
                       for k, u in usage.items()},
