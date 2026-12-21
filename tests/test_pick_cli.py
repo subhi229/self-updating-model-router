@@ -466,6 +466,14 @@ class PickCliTest(unittest.TestCase):
             self.assertIn(words + "\n", r.stderr)
             self.assertEqual(r.stdout, "")
 
+    def test_empty_model_name_is_refused(self):
+        for extra in (["--model", ""], ["--model", "  "], ["--faster", "--model", ""]):
+            with self.subTest(extra=extra):
+                r = self.run_pick("--type", "coding", "--difficulty", "hard", *extra)
+                self.assertEqual(r.returncode, 2)
+                self.assertIn("--model needs a model name\n", r.stderr)
+                self.assertEqual(r.stdout, "")
+
 
 class AutoRefreshTest(unittest.TestCase):
     """pick.py re-fetches old scores itself; these tests stub the refresh so no network call is made."""
