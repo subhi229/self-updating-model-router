@@ -177,6 +177,72 @@ class RefreshCliTest(unittest.TestCase):
         self.assertIn("GPT-6.4 Astra", head)
         self.assertIn("Kimi K4", head)
 
+    def old_copies(self, day="2026-10-01"):
+        """The dated copies an earlier refresh left for `day`: rankings, picks, and the picks before it."""
+        r = self.run_refresh("--input", str(FIXTURE), "--day", day)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return [self.root / "data" / (form % day) for form in ("aa-%s.json", "picks-%s.json", "picks-%s-base.json")]
+
+    def test_the_clean_up_keeps_the_file_the_refresh_was_given(self):
+        rankings, picks, _ = self.old_copies()
+        r = self.run_refresh("--input", str(rankings), "--day", "2026-12-02")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(rankings.exists())
+        self.assertFalse(picks.exists())  # the day's other copies go as usual
+
+    def test_the_clean_up_keeps_what_the_latest_files_point_at(self):
+        rankings, picks, base = self.old_copies()
+        data = self.root / "data"
+        for latest, target in (("aa-latest.json", rankings), ("picks-latest.json", picks)):
+            (data / latest).unlink()
+            (data / latest).symlink_to(target.name)  # the latest scores now live in the old copy
+        link = data / "aa-2026-10-02.json"
+        link.symlink_to("../routes.json")  # a link is not a copy this script wrote
+        r = self.run_refresh("--input", str(FIXTURE), "--day", "2026-12-02")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(json.loads((data / "aa-latest.json").read_text())["data"])
+        self.assertTrue(json.loads((data / "picks-latest.json").read_text()))
+        self.assertTrue(link.is_symlink())
+        self.assertFalse(base.exists())
+
+    def test_the_clean_up_leaves_a_name_that_only_starts_like_a_dated_copy(self):
+        self.old_copies()
+        odd = self.root / "data" / "aa-2026-10-01.json\n"
+        odd.write_text("{}")
+        r = self.run_refresh("--input", str(FIXTURE), "--day", "2026-12-02")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(odd.exists())
+
+    def test_a_day_in_the_future_removes_nothing(self):
+        old = self.old_copies()
+        r = self.run_refresh("--input", str(FIXTURE), "--day", "2999-01-01")  # a mistyped year
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([p.exists() for p in old], [True, True, True])
+
+    def test_a_day_too_early_to_count_back_from_does_not_stop_the_refresh(self):
+        r = self.run_refresh("--input", str(FIXTURE), "--day", "0001-01-01")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("Traceback", r.stderr)
+
+    def test_a_data_folder_that_cannot_be_listed_does_not_stop_the_refresh(self):
+        import importlib.util
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("refresh_mod", MR / "refresh.py")
+        refresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(refresh)
+        with mock.patch.object(Path, "iterdir", side_effect=PermissionError("not allowed")):
+            refresh.remove_old_copies(self.root, "2026-12-02")
+
+    def test_a_changelog_with_no_entry_yet_gets_its_first(self):
+        log = self.root / "changelog.md"
+        for day, start in (("2026-12-06", "# Model Router Changelog\n\n"),
+                           ("2026-12-07", "# Model Router Changelog\n\nNotes of my own.\n")):
+            log.write_text(start)
+            r = self.run_refresh("--input", str(FIXTURE), "--day", day)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("## %s\n" % day, log.read_text())
+        self.assertIn("Notes of my own.", log.read_text())
+
     def test_changelog_names_new_model_with_best_score(self):
         self.with_new_models()
         log = (self.root / "changelog.md").read_text()

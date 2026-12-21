@@ -53,7 +53,7 @@ flowchart LR
     add --> ping["Ping the new routes,<br/>mark each ok or failed"]
 ```
 
-- **Automatic:** each pick checks how old the saved scores are. Once they are a day old it fetches fresh rankings first, so the first pick of a day takes a few seconds longer. That costs 4 requests of the free tier's 100 a day, and it retries at most every 6 hours when you're offline.
+- **Automatic:** each pick checks how old the saved scores are. Once they are 24 hours old it fetches fresh rankings first, so one pick a day takes a few seconds longer. Picks started at the same moment share that one fetch. That costs 4 requests of the free tier's 100 a day, and it retries at most every 6 hours when you're offline.
 - **New models, also automatic:** when the rankings list a model from a vendor you use that your catalog lacks, the next pick says so. In T3 Code your agent then asks your providers which of them offer it, adds those routes and pings them. It does this right after starting the task in hand, without being asked. A model no provider offers yet is looked up again each week. Other hosts can't list what their providers offer, so there the scorecard names the new models.
 - **Full refresh:** "refresh the router" does all of that in one go, and also updates the skill itself and pings every model again. Schedule it weekly, or say it whenever you like; neither is needed for new models to arrive.
 - **Safety net:** if scores are more than 14 days old (say the refresh keeps failing), every pick carries a warning.

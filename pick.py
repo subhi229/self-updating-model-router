@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from mrouter.aa import parse_models, read_saved  # noqa: E402
+from mrouter.files import locked  # noqa: E402
 from mrouter.mapping import LOOKED_UP, to_look_up  # noqa: E402
 from mrouter.pace import subscription_pace  # noqa: E402
 from mrouter.policy import (DIFFICULTIES, ENVS, choose, choose_faster, council, council_difficulty,  # noqa: E402
@@ -56,18 +57,27 @@ def load_usage(root, now_arg, only, pool_settings):
     return with_pool_settings(usage, pool_settings)
 
 
+def fetched_at(raw):
+    """When the saved AA data was fetched, in epoch seconds, or None when it isn't dated. A date with no time
+    counts from midnight UTC."""
+    text = str(raw.get("fetched_at", ""))
+    for form, part in (("%Y-%m-%dT%H:%M:%S", text[:19]), ("%Y-%m-%d", text[:10])):
+        try:
+            return datetime.strptime(part, form).replace(tzinfo=timezone.utc).timestamp()
+        except ValueError:
+            pass
+    return None
+
+
 def data_age_days(raw, now):
-    """Whole days since the saved AA data was fetched, or None when the date is missing."""
-    try:
-        fetched = datetime.strptime(str(raw.get("fetched_at", ""))[:10], "%Y-%m-%d")
-    except ValueError:
-        return None
-    return int((now - fetched.replace(tzinfo=timezone.utc).timestamp()) // 86400)
+    """Whole days (24 hours each) since the saved AA data was fetched, or None when the date is missing."""
+    fetched = fetched_at(raw)
+    return None if fetched is None else int((now - fetched) // 86400)
 
 
 def needs_refresh(raw, now):
-    """True when the saved AA data is missing, not dated, or AUTO_REFRESH_DAYS old: a day, so a model released
-    today is ranked by tomorrow's first pick."""
+    """True when the saved AA data is missing, not dated, or AUTO_REFRESH_DAYS old: 24 hours, so a model released
+    today is ranked by tomorrow."""
     age = data_age_days(raw, now) if raw else None
     return age is None or age >= AUTO_REFRESH_DAYS
 
@@ -84,18 +94,23 @@ def saved_age_text(raw, now):
 
 def auto_refresh(root, now):
     """Run refresh.py once when saved scores are missing or old; at most one attempt per AUTO_REFRESH_RETRY_S.
-    Returns True when fresh data was written."""
-    marker = root / "data" / ".last-auto-refresh"
+    Picks started together take turns: the first fetches, and each of the others then finds its scores, or its
+    failed attempt, and fetches nothing. Returns True when this pick wrote fresh data."""
+    data = root / "data"
+    marker = data / ".last-auto-refresh"
     try:
-        if now - marker.stat().st_mtime < AUTO_REFRESH_RETRY_S:
-            return False
-    except OSError:
-        pass
-    try:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        marker.touch()
-        r = subprocess.run([sys.executable, str(ROOT / "refresh.py"), "--root", str(root)],
-                           capture_output=True, text=True, timeout=120)
+        data.mkdir(parents=True, exist_ok=True)
+        with locked(data / ".auto-refresh.lock"):
+            if not needs_refresh(read_saved(data / "aa-latest.json"), now):
+                return False
+            try:
+                if now - marker.stat().st_mtime < AUTO_REFRESH_RETRY_S:
+                    return False
+            except OSError:
+                pass
+            marker.touch()
+            r = subprocess.run([sys.executable, str(ROOT / "refresh.py"), "--root", str(root)],
+                               capture_output=True, text=True, timeout=120)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return r.returncode == 0
@@ -154,10 +169,11 @@ def main():
     aa_path = root / "data" / "aa-latest.json"
     raw = read_saved(aa_path)
     may_refresh = args.now is None and not args.no_auto_refresh and not os.environ.get("MODEL_ROUTER_NO_AUTO_REFRESH")
-    if may_refresh and needs_refresh(raw, now) and auto_refresh(root, now):
-        print("refreshed Artificial Analysis scores (saved ones were %s)" % saved_age_text(raw, now),
-              file=sys.stderr)
-        raw = read_saved(aa_path)
+    if may_refresh and needs_refresh(raw, now):
+        if auto_refresh(root, now):
+            print("refreshed Artificial Analysis scores (saved ones were %s)" % saved_age_text(raw, now),
+                  file=sys.stderr)
+        raw = read_saved(aa_path)  # this pick's fetch, or that of a pick started beside it
     if raw is None:
         fail(4, "no AA data: run refresh.py first")
     route_pools = sorted({r.pool for m in routes.models for r in m.routes if r.pool})

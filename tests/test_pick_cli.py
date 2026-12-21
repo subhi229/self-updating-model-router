@@ -1,10 +1,17 @@
 import json
+import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+
+try:
+    import fcntl  # noqa: F401
+    HAS_FCNTL = True
+except ImportError:
+    HAS_FCNTL = False
 
 MR = Path(__file__).resolve().parent.parent
 FETCHED = "2026-12-01T00:00:00Z"
@@ -504,6 +511,18 @@ class AutoRefreshTest(unittest.TestCase):
     def test_scores_fetched_today_are_kept(self):
         self.assertFalse(self.pick.needs_refresh({"fetched_at": FETCHED}, FETCHED_EPOCH + 86400 - 1))
 
+    def test_a_day_is_24_hours_from_the_fetch_not_the_next_midnight(self):
+        late, fetched = {"fetched_at": "2026-12-01T23:59:59Z"}, FETCHED_EPOCH + 86399
+        self.assertFalse(self.pick.needs_refresh(late, fetched + 2))  # two seconds into the next day
+        self.assertFalse(self.pick.needs_refresh(late, fetched + 86400 - 1))
+        self.assertTrue(self.pick.needs_refresh(late, fetched + 86400))
+        self.assertEqual(self.pick.saved_age_text(late, fetched + 86400 + 3600), "1 day old")
+        self.assertEqual(self.pick.data_age_days(late, fetched + 14 * 86400 - 1), 13)
+
+    def test_a_date_with_no_time_counts_from_midnight(self):
+        self.assertFalse(self.pick.needs_refresh({"fetched_at": "2026-12-01"}, FETCHED_EPOCH + 86400 - 1))
+        self.assertTrue(self.pick.needs_refresh({"fetched_at": "2026-12-01"}, FETCHED_EPOCH + 86400))
+
     def test_missing_or_undated_scores_are_fetched(self):
         self.assertTrue(self.pick.needs_refresh(None, FETCHED_EPOCH))
         self.assertTrue(self.pick.needs_refresh({}, FETCHED_EPOCH))
@@ -533,10 +552,110 @@ class AutoRefreshTest(unittest.TestCase):
             self.assertTrue(self.pick.auto_refresh(self.root, later))
             self.assertEqual(len(self.calls), 2)
 
+    @unittest.skipUnless(HAS_FCNTL, "no file locks on this system")
+    def test_a_pick_started_beside_another_waits_and_uses_its_scores(self):
+        import threading
+        from unittest import mock
+        sys.path.insert(0, str(MR))
+        from mrouter.files import locked
+        data = self.root / "data"
+        data.mkdir()
+        saved = data / "aa-latest.json"
+        saved.write_text(json.dumps({"fetched_at": FETCHED, "data": [{}]}))
+        now, done = FETCHED_EPOCH + 2 * 86400, []
+        with mock.patch.object(self.pick.subprocess, "run", self.fake_run(0)):
+            with locked(data / ".auto-refresh.lock"):  # another pick is fetching
+                waiting = threading.Thread(target=lambda: done.append(self.pick.auto_refresh(self.root, now)))
+                waiting.start()
+                waiting.join(0.5)
+                self.assertTrue(waiting.is_alive(), "it fetched without waiting its turn")
+                saved.write_text(json.dumps({"fetched_at": "2026-12-03T00:00:00Z", "data": [{}]}))
+            waiting.join(20)
+        self.assertEqual((done, self.calls), ([False], []))
+
     def test_failed_refresh_reports_false(self):
         from unittest import mock
         with mock.patch.object(self.pick.subprocess, "run", self.fake_run(2)):
             self.assertFalse(self.pick.auto_refresh(self.root, FETCHED_EPOCH))
+
+
+REFRESH_STUB = '''import json, sys, time
+from pathlib import Path
+root = Path(sys.argv[sys.argv.index("--root") + 1])
+(root / "refresh-ran").write_text("")
+if (root / "refresh-fails").exists():
+    sys.exit(3)
+path = root / "data" / "aa-latest.json"
+raw = json.loads(path.read_text())
+raw["fetched_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+path.write_text(json.dumps(raw))
+'''
+
+
+class AutoRefreshCliTest(unittest.TestCase):
+    """A real pick, on the real clock, fetches scores a day old before it picks. The pick runs from a copy of the
+    skill whose refresh.py is a stub, so nothing is fetched; usage comes from a fresh cache, so nothing is read."""
+
+    def setUp(self):
+        import time
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        top = Path(self.tmp.name)
+        self.skill, self.root = top / "skill", top / "root"
+        shutil.copytree(MR / "mrouter", self.skill / "mrouter", ignore=shutil.ignore_patterns("__pycache__"))
+        shutil.copy(MR / "pick.py", self.skill / "pick.py")
+        (self.skill / "refresh.py").write_text(REFRESH_STUB)
+        (self.root / "data").mkdir(parents=True)
+        shutil.copy(MR / "tests" / "fixtures" / "routes.json", self.root / "routes.json")
+        now = time.time()
+        self.old_day = time.strftime("%Y-%m-%d", time.gmtime(now - 2 * 86400 - 60))
+        sample = json.loads((MR / "tests/fixtures/aa-free-sample.json").read_text())
+        (self.root / "data/aa-latest.json").write_text(json.dumps({
+            "tier": "free", "data": sample["data"],
+            "fetched_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now - 2 * 86400 - 60))}))
+        sys.path.insert(0, str(MR))
+        from mrouter.usage_sources import POOLS_OF, SUBSCRIPTIONS
+        names = set(SUBSCRIPTIONS) | {pool for pools in POOLS_OF.values() for pool in pools}
+        usage = {n: {"subscription": n, "status": "ok", "detail": "", "read_at": now,
+                     "windows": [{"name": "weekly", "used_fraction": 0.3, "window_seconds": 604800,
+                                  "resets_at": now + 3 * 86400}]} for n in names}
+        (self.root / "data/usage.json").write_text(json.dumps({"read_at": now, "usage": usage}))
+
+    def run_pick(self, *args, **env):
+        base = {k: v for k, v in os.environ.items() if k != "MODEL_ROUTER_NO_AUTO_REFRESH"}
+        base["HOME"] = self.tmp.name  # no credentials there, should a usage reader ever run
+        ran, usage = self.root / "refresh-ran", self.root / "data/usage.json"
+        if ran.exists():
+            ran.unlink()
+        before = usage.read_bytes()
+        r = subprocess.run([sys.executable, str(self.skill / "pick.py"), "--root", str(self.root), "--type", "coding",
+                            "--difficulty", "hard", "--json", *args], capture_output=True, text=True, timeout=60,
+                           env=dict(base, **env))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(usage.read_bytes(), before, "a usage reader ran")
+        return json.loads(r.stdout)["aa_fetched"], r.stderr, ran.exists()
+
+    def test_scores_two_days_old_are_fetched_and_the_pick_uses_the_new_ones(self):
+        fetched, err, ran = self.run_pick()
+        self.assertTrue(ran)
+        self.assertIn("refreshed Artificial Analysis scores (saved ones were 2 days old)", err)
+        saved = json.loads((self.root / "data/aa-latest.json").read_text())["fetched_at"][:10]
+        self.assertEqual(fetched, saved)
+        self.assertNotEqual(fetched, self.old_day)
+        fetched, err, ran = self.run_pick()  # the next pick finds them fresh
+        self.assertEqual((fetched, ran), (saved, False))
+        self.assertNotIn("refreshed", err)
+
+    def test_a_fetch_that_fails_leaves_the_saved_scores_and_waits_before_trying_again(self):
+        (self.root / "refresh-fails").write_text("")
+        fetched, err, ran = self.run_pick()
+        self.assertEqual((fetched, ran), (self.old_day, True))
+        self.assertNotIn("refreshed", err)
+        self.assertEqual(self.run_pick()[2], False)
+
+    def test_a_pick_told_not_to_fetch_does_not(self):
+        self.assertEqual(self.run_pick("--no-auto-refresh")[::2], (self.old_day, False))
+        self.assertEqual(self.run_pick(MODEL_ROUTER_NO_AUTO_REFRESH="1")[::2], (self.old_day, False))
 
 
 if __name__ == "__main__":

@@ -192,7 +192,7 @@ def cmd_check(root: Path, as_json: bool) -> int:
         except ValueError:
             age = None
         if age is None or age > READY_DAYS:
-            todo.append("scores are old: run refresh.py (pick.py also does this by itself after 7 days)")
+            todo.append("scores are old: run refresh.py (pick.py also does this by itself once they are a day old)")
     else:
         report["scores_fetched"] = "never"
         todo.append("fetch scores: refresh.py")

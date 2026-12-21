@@ -29,7 +29,8 @@ NOT_SET_UP = "not set up: no routes.json. Run setup_router.py init (see README, 
 CHANGELOG_HEAD = "# Model Router Changelog\n\n"
 REFUSED = "refused: AA data has no scorable models for routes.json; nothing written"
 KEEP_DAYS = 30  # how long a day's copy of the rankings and picks stays in data/
-DATED_COPY = re.compile(r"^(?:aa-(\d{4}-\d{2}-\d{2})|picks-(\d{4}-\d{2}-\d{2})(?:-base)?)\.json$")
+DATED_COPY = re.compile(r"(?:aa-(\d{4}-\d{2}-\d{2})|picks-(\d{4}-\d{2}-\d{2})(?:-base)?)\.json")
+DATED_ENTRY = re.compile(r"(?m)^## \d{4}-\d{2}-\d{2}$")
 
 
 def new_model_label(a):
@@ -72,18 +73,24 @@ def has_entry(text, day):
     return re.search(r"(?m)^## %s$" % re.escape(day), text) is not None
 
 
-def remove_old_copies(data, day):
+def remove_old_copies(data, day, keep=()):
     """Delete the dated copies this script wrote (`aa-DAY.json`, `picks-DAY.json`, `picks-DAY-base.json`) from more
-    than KEEP_DAYS before `day`. Picks fetch the rankings once a day, at about a megabyte a copy. Any other file
-    in `data` stays, and so does a copy that can't be deleted."""
+    than KEEP_DAYS before `day`. Picks fetch the rankings once a day, at about a megabyte a copy. Everything else
+    in `data` stays: a file in `keep` (the latest files, or the one this refresh was given, may be an old copy
+    under another name), a link, and a copy that can't be deleted. Nothing is deleted for a `day` after today (a
+    mistyped year would empty the folder) or one too early to count back from."""
     try:
-        oldest = date.fromisoformat(day) - timedelta(days=KEEP_DAYS)
-    except ValueError:
+        today = date.fromisoformat(day)
+        oldest = today - timedelta(days=KEEP_DAYS)
+        kept = {Path(p).resolve() for p in keep}
+        paths = [] if today > date.today() else list(data.iterdir())
+    except (ValueError, OverflowError, OSError):
         return
-    for path in data.iterdir():
-        m = DATED_COPY.match(path.name)
+    for path in paths:
+        m = DATED_COPY.fullmatch(path.name)
         try:
-            if m and date.fromisoformat(m.group(1) or m.group(2)) < oldest:
+            if (m and date.fromisoformat(m.group(1) or m.group(2)) < oldest and not path.is_symlink()
+                    and path.resolve() not in kept):
                 path.unlink()
         except (ValueError, OSError):
             pass
@@ -164,9 +171,9 @@ def main():
     log = cl.read_text() if cl.exists() else ""
     # A day that changes no pick adds no entry: with a refresh a day, those would bury the days that do. The first
     # entry is always written, and a same-day rerun replaces the day's entry whatever it now says.
-    if diffs or not log.strip() or has_entry(log, day):
+    if diffs or not DATED_ENTRY.search(log) or has_entry(log, day):
         write_atomic(cl, add_changelog_entry(log, day, entry))
-    remove_old_copies(data, day)
+    remove_old_copies(data, day, keep=[data / "aa-latest.json", latest] + ([args.input] if args.input else []))
 
     print(f"refreshed {day}: {len(models)} AA models, {len(aa_by_key)} matched, "
           f"unmatched: {', '.join(unmatched) or 'none'}; {len(diffs)} pick changes")
