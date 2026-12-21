@@ -498,6 +498,23 @@ class AutoRefreshTest(unittest.TestCase):
         self.assertEqual(self.pick.data_age_days({"fetched_at": FETCHED}, FETCHED_EPOCH + 8 * 86400 + 5), 8)
         self.assertIsNone(self.pick.data_age_days({}, FETCHED_EPOCH))
 
+    def test_scores_a_day_old_are_fetched_again(self):
+        self.assertTrue(self.pick.needs_refresh({"fetched_at": FETCHED}, FETCHED_EPOCH + 86400))
+
+    def test_scores_fetched_today_are_kept(self):
+        self.assertFalse(self.pick.needs_refresh({"fetched_at": FETCHED}, FETCHED_EPOCH + 86400 - 1))
+
+    def test_missing_or_undated_scores_are_fetched(self):
+        self.assertTrue(self.pick.needs_refresh(None, FETCHED_EPOCH))
+        self.assertTrue(self.pick.needs_refresh({}, FETCHED_EPOCH))
+
+    def test_the_refresh_note_says_how_old_the_saved_scores_were(self):
+        day = 86400
+        self.assertEqual(self.pick.saved_age_text(None, FETCHED_EPOCH), "missing")
+        self.assertEqual(self.pick.saved_age_text({}, FETCHED_EPOCH), "not dated")
+        self.assertEqual(self.pick.saved_age_text({"fetched_at": FETCHED}, FETCHED_EPOCH + day), "1 day old")
+        self.assertEqual(self.pick.saved_age_text({"fetched_at": FETCHED}, FETCHED_EPOCH + 3 * day), "3 days old")
+
     def test_refresh_runs_once_per_window(self):
         from unittest import mock
         now = FETCHED_EPOCH + 30 * 86400

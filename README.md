@@ -2,7 +2,7 @@
 
 **An agent skill that picks the best model and effort for every subagent, using live [Artificial Analysis](https://artificialanalysis.ai) rankings, and spreads the work across all your AI subscriptions so no single one runs out first.**
 
-The rankings update themselves, and so does the model list. When a model overtakes the field on one kind of work, those tasks move to it, with no prompt to edit. When a new model ships, the router ranks it within a week, and your agent adds the routes your subscriptions offer for it, checks that they answer, and starts routing to it, all without being asked.
+The rankings update themselves, and so does the model list. When a model overtakes the field on one kind of work, those tasks move to it, with no prompt to edit. When a new model ships, the router ranks it within a day of Artificial Analysis scoring it, and your agent adds the routes your subscriptions offer for it, checks that they answer, and starts routing to it, all without being asked.
 
 ![Rankings: self-updating](https://img.shields.io/badge/rankings-self--updating-2ea44f)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB)
@@ -44,7 +44,7 @@ flowchart TD
 
 ```mermaid
 flowchart LR
-    every(["Every pick"]) --> age{"Saved scores<br/>7+ days old?"}
+    every(["Every pick"]) --> age{"Saved scores<br/>a day old?"}
     age -->|no| use["Use the saved scores"]
     age -->|yes| fetch["Fetch fresh rankings<br/>from Artificial Analysis<br/>(4 API requests)"]
     fetch --> out["scorecard.md and changelog.md:<br/>pick changes and newly<br/>released models"]
@@ -53,7 +53,7 @@ flowchart LR
     add --> ping["Ping the new routes,<br/>mark each ok or failed"]
 ```
 
-- **Automatic:** each pick checks how old the saved scores are. At 7 days or more it fetches fresh rankings first. That costs 4 requests of the free tier's 100 a day, and it retries at most every 6 hours when you're offline.
+- **Automatic:** each pick checks how old the saved scores are. Once they are a day old it fetches fresh rankings first, so the first pick of a day takes a few seconds longer. That costs 4 requests of the free tier's 100 a day, and it retries at most every 6 hours when you're offline.
 - **New models, also automatic:** when the rankings list a model from a vendor you use that your catalog lacks, the next pick says so. In T3 Code your agent then asks your providers which of them offer it, adds those routes and pings them. It does this right after starting the task in hand, without being asked. A model no provider offers yet is looked up again each week. Other hosts can't list what their providers offer, so there the scorecard names the new models.
 - **Full refresh:** "refresh the router" does all of that in one go, and also updates the skill itself and pings every model again. Schedule it weekly, or say it whenever you like; neither is needed for new models to arrive.
 - **Safety net:** if scores are more than 14 days old (say the refresh keeps failing), every pick carries a warning.
@@ -184,7 +184,7 @@ Allow about five minutes. You need a free Artificial Analysis API key, and you v
 
 ### 1. Get a free Artificial Analysis API key
 
-Sign in at **[artificialanalysis.ai/api-key-management-redirect](https://artificialanalysis.ai/api-key-management-redirect)** and create a key. The free tier allows 100 requests a day; the router uses about 4 a week.
+Sign in at **[artificialanalysis.ai/api-key-management-redirect](https://artificialanalysis.ai/api-key-management-redirect)** and create a key. The free tier allows 100 requests a day; the router uses about 4 of them.
 
 ### 2. Store the key (pick one)
 
@@ -320,7 +320,7 @@ With `--env t3`, a pick ends with `new models: NAME, …` when the rankings list
 
 | Script | Does |
 |---|---|
-| `refresh.py` | Fetches rankings and writes `data/`, `scorecard.md` and `changelog.md`. `--input FILE` re-scores saved data without an API request; `--tier pro` uses a Pro key's benchmarks. |
+| `refresh.py` | Fetches rankings and writes `data/`, `scorecard.md` and `changelog.md`. The changelog gets an entry on days when a pick changes, and `data/` keeps each day's copy of the rankings and picks for 30 days. `--input FILE` re-scores saved data without an API request; `--tier pro` uses a Pro key's benchmarks. |
 | `usage.py` | Prints the pace of each subscription, and of any per-model cap on its own line (`claude (fable)`). `--refresh` skips the 15-minute cache. Exit 6 before setup; it reads nothing then. |
 | `setup_router.py` | `check`, `init`, `list` and `mark`; see Setup. `new` lists released models your `routes.json` lacks. `map [FILE…]` adds the routes T3 Code offers for them, read from saved `orchestrator_capabilities` results, and records a new Artificial Analysis name for a model already in the catalog (with no files it does only that). It never changes existing routes and backs up `routes.json` to `data/` first. Each run notes the new models it found no route for in `data/new-models.json`, so picks leave them alone for a week. |
 | `update.py` | Updates the skill from the git remote you cloned from, fast-forward only; see Updating. `--check` only reports. Exit 0 up to date or updated, 7 update available but not applied (or stopped partway; the message says which), 8 can't check. |
@@ -375,7 +375,7 @@ Every script that reads `routes.json` stops with exit 1 and one line naming the 
 
 | Destination | When | What is sent |
 |---|---|---|
-| `artificialanalysis.ai` | refresh: 4 requests, about weekly | your AA API key |
+| `artificialanalysis.ai` | refresh: 4 requests, about daily | your AA API key |
 | `api.anthropic.com` | usage check, cached 15 min, only if you route to Claude | your Claude Code login token, read locally |
 | `opencode.ai` | usage check, only if you route to OpenCode Go and a key is found | that key, from OpenCode's `auth.json`, `OPENCODE_API_KEY`, T3 Code's settings or the Keychain |
 | `daily-cloudcode-pa.googleapis.com` (consumer sign-ins) or `cloudcode-pa.googleapis.com` | usage check, only if you route to Antigravity and T3 Code is signed in to it | the access token and project id from T3 Code's Antigravity sign-in files |

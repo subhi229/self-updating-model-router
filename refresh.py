@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Refresh Artificial Analysis data, scorecard.md and changelog.md.
+"""Refresh Artificial Analysis data, scorecard.md and changelog.md. The changelog gets an entry on days when a pick
+changes; dated copies in data/ are kept for 30 days.
 Usage: refresh.py [--input FILE] [--tier free|pro] [--day YYYY-MM-DD] [--root PATH]
 Exit codes: 0 ok, 2 no API key, 3 AA error or nothing scorable (nothing written), 6 not set up."""
 from __future__ import annotations
@@ -9,7 +10,7 @@ import json
 import re
 import sys
 import time
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -27,6 +28,8 @@ NO_KEY = ("No Artificial Analysis API key. Set AA_API_KEY, write it to ~/.config
 NOT_SET_UP = "not set up: no routes.json. Run setup_router.py init (see README, Setup)."
 CHANGELOG_HEAD = "# Model Router Changelog\n\n"
 REFUSED = "refused: AA data has no scorable models for routes.json; nothing written"
+KEEP_DAYS = 30  # how long a day's copy of the rankings and picks stays in data/
+DATED_COPY = re.compile(r"^(?:aa-(\d{4}-\d{2}-\d{2})|picks-(\d{4}-\d{2}-\d{2})(?:-base)?)\.json$")
 
 
 def new_model_label(a):
@@ -62,6 +65,28 @@ def add_changelog_entry(text, day, entry):
     else:
         blocks.insert(0, entry)
     return CHANGELOG_HEAD + "\n".join(blocks)
+
+
+def has_entry(text, day):
+    """True when the changelog `text` already has an entry for `day`."""
+    return re.search(r"(?m)^## %s$" % re.escape(day), text) is not None
+
+
+def remove_old_copies(data, day):
+    """Delete the dated copies this script wrote (`aa-DAY.json`, `picks-DAY.json`, `picks-DAY-base.json`) from more
+    than KEEP_DAYS before `day`. Picks fetch the rankings once a day, at about a megabyte a copy. Any other file
+    in `data` stays, and so does a copy that can't be deleted."""
+    try:
+        oldest = date.fromisoformat(day) - timedelta(days=KEEP_DAYS)
+    except ValueError:
+        return
+    for path in data.iterdir():
+        m = DATED_COPY.match(path.name)
+        try:
+            if m and date.fromisoformat(m.group(1) or m.group(2)) < oldest:
+                path.unlink()
+        except (ValueError, OSError):
+            pass
 
 
 def main():
@@ -136,7 +161,12 @@ def main():
 
     entry = render_changelog_entry(day, diffs, unmatched, [new_model_label(a) for a in new])
     cl = root / "changelog.md"
-    write_atomic(cl, add_changelog_entry(cl.read_text() if cl.exists() else "", day, entry))
+    log = cl.read_text() if cl.exists() else ""
+    # A day that changes no pick adds no entry: with a refresh a day, those would bury the days that do. The first
+    # entry is always written, and a same-day rerun replaces the day's entry whatever it now says.
+    if diffs or not log.strip() or has_entry(log, day):
+        write_atomic(cl, add_changelog_entry(log, day, entry))
+    remove_old_copies(data, day)
 
     print(f"refreshed {day}: {len(models)} AA models, {len(aa_by_key)} matched, "
           f"unmatched: {', '.join(unmatched) or 'none'}; {len(diffs)} pick changes")

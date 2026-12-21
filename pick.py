@@ -28,7 +28,7 @@ from mrouter.usage_sources import (POOLS, POOLS_OF, SUBSCRIPTIONS, _from_dict, c
                                    max_ages, with_pool_settings)
 
 STALE_DAYS = 14
-AUTO_REFRESH_DAYS = 7  # older saved scores are re-fetched before picking (4 AA requests)
+AUTO_REFRESH_DAYS = 1  # saved scores this old are fetched again before picking (4 AA requests)
 AUTO_REFRESH_RETRY_S = 6 * 3600  # after an attempt, wait this long before trying again
 NOT_SET_UP = 'not set up: no routes.json. Say "set up the model router" or see README, Setup.'
 
@@ -63,6 +63,23 @@ def data_age_days(raw, now):
     except ValueError:
         return None
     return int((now - fetched.replace(tzinfo=timezone.utc).timestamp()) // 86400)
+
+
+def needs_refresh(raw, now):
+    """True when the saved AA data is missing, not dated, or AUTO_REFRESH_DAYS old: a day, so a model released
+    today is ranked by tomorrow's first pick."""
+    age = data_age_days(raw, now) if raw else None
+    return age is None or age >= AUTO_REFRESH_DAYS
+
+
+def saved_age_text(raw, now):
+    """How old the saved AA data is, for the note printed after a refresh."""
+    if raw is None:
+        return "missing"
+    age = data_age_days(raw, now)
+    if age is None:
+        return "not dated"
+    return "%d day%s old" % (age, "" if age == 1 else "s")
 
 
 def auto_refresh(root, now):
@@ -136,11 +153,10 @@ def main():
     routes = load_or_exit(root / "routes.json")  # first: an invalid catalog is what the user has to fix
     aa_path = root / "data" / "aa-latest.json"
     raw = read_saved(aa_path)
-    age = data_age_days(raw, now) if raw else None
     may_refresh = args.now is None and not args.no_auto_refresh and not os.environ.get("MODEL_ROUTER_NO_AUTO_REFRESH")
-    if may_refresh and (raw is None or age is None or age >= AUTO_REFRESH_DAYS) and auto_refresh(root, now):
-        print("refreshed Artificial Analysis scores (saved ones were %s)"
-              % ("missing" if raw is None else "%s days old" % age), file=sys.stderr)
+    if may_refresh and needs_refresh(raw, now) and auto_refresh(root, now):
+        print("refreshed Artificial Analysis scores (saved ones were %s)" % saved_age_text(raw, now),
+              file=sys.stderr)
         raw = read_saved(aa_path)
     if raw is None:
         fail(4, "no AA data: run refresh.py first")

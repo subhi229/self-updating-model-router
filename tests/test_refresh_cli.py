@@ -104,6 +104,37 @@ class RefreshCliTest(unittest.TestCase):
         self.assertIn("Pick changes:\n- none\n", entry)
         self.assertLess(log.index("## 2026-12-13"), log.index("## 2026-12-06"))
 
+    def test_a_day_with_no_pick_changes_adds_no_changelog_entry(self):
+        r = self.run_refresh("--input", str(FIXTURE), "--day", "2026-12-06")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        first = (self.root / "changelog.md").read_text()
+        self.assertIn("## 2026-12-06\n", first)
+        r = self.run_refresh("--input", str(FIXTURE), "--day", "2026-12-07")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("0 pick changes", r.stdout)
+        self.assertEqual((self.root / "changelog.md").read_text(), first)
+
+    def test_dated_copies_older_than_30_days_are_removed(self):
+        data = self.root / "data"
+        for day in ("2026-11-01", "2026-11-02"):
+            r = self.run_refresh("--input", str(FIXTURE), "--day", day)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        # files the refresh did not write, however old their names look, are not its to remove
+        kept = ["baseline-2026-10-01-picks.json", "routes-before-2026-10-01.json", "aa-2026-10-01-notes.json",
+                "picks-2026-10-01.txt", "new-models.json"]
+        for name in kept:
+            (data / name).write_text("{}")
+        dated = ["aa-%s.json", "picks-%s.json", "picks-%s-base.json"]
+        r = self.run_refresh("--input", str(FIXTURE), "--day", "2026-12-02")  # 31 and 30 days later
+        self.assertEqual(r.returncode, 0, r.stderr)
+        names = sorted(p.name for p in data.iterdir())
+        for form in dated:
+            self.assertNotIn(form % "2026-11-01", names)
+            self.assertIn(form % "2026-11-02", names)
+            self.assertIn(form % "2026-12-02", names)
+        for name in kept + ["aa-latest.json", "picks-latest.json"]:
+            self.assertIn(name, names)
+
     def with_new_models(self):
         """The fixture plus a new OpenAI model whose first AA row is its weakest effort, and a new Moonshot model
         that scores below every catalogued one. Neither is in routes.json."""
@@ -171,8 +202,10 @@ class RefreshCliTest(unittest.TestCase):
         for _ in range(2):  # the day's base is taken from it: later runs that day must work too
             r = self.run_refresh("--input", str(FIXTURE), "--day", "2026-12-13")
             self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("## 2026-12-13", (self.root / "changelog.md").read_text())
-        json.loads((self.root / "data/picks-latest.json").read_text())
+        # nothing to compare the picks with, so no changes are logged; the day's picks are written whole
+        self.assertNotIn("## 2026-12-13", (self.root / "changelog.md").read_text())
+        self.assertEqual(json.loads((self.root / "data/picks-2026-12-13.json").read_text()),
+                         json.loads((self.root / "data/picks-latest.json").read_text()))
 
     def test_an_input_file_that_cannot_be_read(self):
         for name, text in (("missing.json", None), ("short.json", '{"data": [')):
