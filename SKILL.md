@@ -77,7 +77,7 @@ Any other `warning:` line (`all candidates near limit`, a named model that can't
 `new models: A, B` (printed only for `--env t3`): Artificial Analysis lists models that `routes.json` lacks. Delegate as picked first. Then add them without being asked and without asking, while the delegate runs:
 
 1. Do the New models part of "Refresh the router" step 3 (`new`, `orchestrator_capabilities`, `map`). With no `orchestrator_capabilities` tool, run `setup_router.py map` with no files, tell the user the names, and stop here.
-2. Ping the routes `python3 ~/.agents/skills/model-router/setup_router.py list --status unchecked --json` prints and record each result, as in Setup step 3. No rows: nothing to ping.
+2. Run `python3 ~/.agents/skills/model-router/setup_router.py list --status unchecked --json`. If it prints `[]`, nothing was added: go to step 4. Otherwise ping every row and record each result, as in Setup step 3.
 3. Run "Refresh the router" step 5.
 4. Tell the user in one line which models were added and which no provider offers yet. Nothing else of the refresh runs.
 
