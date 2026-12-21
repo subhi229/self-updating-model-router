@@ -60,7 +60,7 @@ python3 ~/.agents/skills/model-router/pick.py --type TYPE --difficulty LEVEL --e
 
 Ranked picks choose their own effort: each model runs at the cheapest effort that keeps it in the difficulty's score band (quick low or medium, routine and hard medium or high, critical xhigh), never max. A `--faster` pick may run critical work at medium or high. Copy the options exactly.
 
-If the saved scores are 7 or more days old, `pick.py` fetches fresh ones first (one stderr line says so). Each pick prints `TYPE/LEVEL → MODEL via PROVIDER (MODEL_ID) options {…} — reason`, then `alternates:` and `warning:` lines, and a `new models:` line when there are models to add.
+If the saved scores are a day or more old, `pick.py` fetches fresh ones first (one stderr line says so). Each pick prints `TYPE/LEVEL → MODEL via PROVIDER (MODEL_ID) options {…} — reason`, then `alternates:` and `warning:` lines, and a `new models:` line when there are models to add.
 
 Exit codes:
 - **1** `routes.json is invalid: …` → tell the user the message, say the router has no pick, and use the host's default model.
@@ -86,8 +86,8 @@ The line stops once `map` has run. It returns after 7 days for models no provide
 
 ## Act
 
-- **T3 Code:** `delegate_task` with `target: {providerInstanceId: PROVIDER, model: MODEL_ID, options: OPTIONS}` copied exactly. For a `claudeAgent` pick you may use the native Agent tool instead (next bullet).
-- **Claude Code (`--env claude-code`):** Agent tool (general-purpose, not fork) with `model` set to the alias for MODEL_ID (`claude-opus-5-5` → `opus`, `claude-sonnet-5-5` → `sonnet`, `claude-haiku-5-5` → `haiku`, `claude-fable-5-2` → `fable`) and `effort` from options (leave `effort` out when options has none). The Agent tool takes only these four aliases. For any other Claude MODEL_ID, use its family's alias and tell the user which model runs instead of the pick.
+- **T3 Code:** `delegate_task` with `target: {providerInstanceId: PROVIDER, model: MODEL_ID, options: OPTIONS}` copied exactly. Use it for `claudeAgent` picks too, not the native Agent tool: only `delegate_task` runs the exact model picked.
+- **Claude Code (`--env claude-code`):** Agent tool (general-purpose, not fork) with `model` set to the family named in MODEL_ID (`opus`, `sonnet`, `haiku` or `fable`: `claude-opus-…` is `opus`) and `effort` from options (leave `effort` out when options has none). The Agent tool takes only these four names, and Claude Code decides which version of the family each one runs: it can be newer or older than the pick. After the `Routing:` line, add one line: `Runs as Claude Code's FAMILY model, which may be another version than the one picked.`
 - **Other hosts:** start the subagent with your host's own tool, passing MODEL_ID and the effort option if it accepts them. If it can't set a subagent's model, show the user the pick line and ask how to proceed.
 - One delegate per pick line.
 
