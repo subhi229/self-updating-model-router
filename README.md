@@ -117,10 +117,12 @@ The router weighs how well a model scores on the kind of task first, then usage 
   ```
 
 - **Equal scores** go to the subscription with the lower pace, then to the faster model.
-- **When nothing qualifies,** the usual pick stands and a warning says why: no model is that much faster within the point limit, the usual pick has no timing, or every faster option is on a subscription near its usage limit.
-- **Where the times come from.** Artificial Analysis times each model on its own test tasks, and the times arrive with the scores, in the same API requests. Pro-tier data (`refresh.py --tier pro`) carries the time per task, and the router reads it. The free data leaves it out, so the router estimates it from three figures the free data has: what a task costs, the output price and the output speed. Every estimate runs several times too long, so only the ratio between two estimates is used, the pick says `about 2.1x faster … (estimated)`, and an estimate is never compared with an exact time. A model with no published task cost (mostly older ones) has no time and can't be the faster option.
+- **When nothing qualifies,** the usual pick stands and a warning says why: no model is that much faster within the point limit, or the usual pick has no timing.
+- **Near a usage limit.** A faster option on a subscription near its usage limit is left out while another qualifies. When none does, the best of them is picked and a warning says it is near its limit.
+- **Where the times come from.** Artificial Analysis times each model on its own test tasks, and the times arrive with the scores, in the same API requests. Pro-tier data (`refresh.py --tier pro`) carries the time per task, and the router reads it. The free data leaves it out, so the router estimates it from three figures the free data has: what a task costs, the output price and the output speed. The estimate counts the whole cost of a task as output, so it runs long. Only the ratio between two estimates is used, the pick says `about 2.1x faster … (estimated)`, and an estimate is never compared with an exact time. A ratio of estimates is still rough: a pick shown as about 1.5x faster may be closer to even. With the free data, a model with no published task cost (mostly older ones) has no time.
+- **A time counts only at the effort it was measured at.** A model timed at high and at max has no known time at xhigh, and a route that sets no effort has none for a model timed at several efforts. A model with no time can't be the faster option, and when the usual pick has none it stands. A model timed once, with no effort named, keeps that time at any effort.
 - **No finish time is promised.** The times are for Artificial Analysis's tasks, not yours. They show which model is faster, not when your task will be done.
-- **Not for councils or named models.** For a model you name, ask for a lower effort instead (`--effort`).
+- **Not for councils or named models.** A model you name runs as named. Ask for a lower effort (`--effort`) if you want it quicker.
 
 ## Balancing your subscriptions
 

@@ -459,8 +459,8 @@ class PickCliTest(unittest.TestCase):
 
     def test_faster_is_refused_with_a_council_or_a_named_model(self):
         for extra, words in ((["--council"], "--faster can't be used with --council"),
-                             (["--model", "Gemini"], "--faster can't be used with --model: lower a named model's "
-                                                     "effort with --effort")):
+                             (["--model", "Gemini"], "--faster can't be used with --model: a named model runs as "
+                                                     "named, and only the user lowers its --effort")):
             r = self.run_pick("--type", "coding", "--difficulty", "hard", "--faster", *extra)
             self.assertEqual(r.returncode, 2, extra)
             self.assertIn(words + "\n", r.stderr)

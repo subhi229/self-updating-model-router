@@ -124,7 +124,8 @@ def main():
     if args.faster and args.council:
         ap.error("--faster can't be used with --council")
     if args.faster and args.model:
-        ap.error("--faster can't be used with --model: lower a named model's effort with --effort")
+        ap.error("--faster can't be used with --model: a named model runs as named, and only the user lowers its "
+                 "--effort")
 
     root = args.root
     now = args.now if args.now is not None else time.time()
