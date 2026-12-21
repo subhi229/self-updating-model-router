@@ -139,7 +139,8 @@ def main():
     ap.add_argument("--council", action="store_true")
     ap.add_argument("--model")
     ap.add_argument("--effort", choices=LEVELS)  # with --model: run at this effort instead of the difficulty's
-    # the user asked for speed: the best-scoring model and effort well faster than the normal pick
+    # the user asked for speed: the best-scoring model and effort well faster than the normal pick (its own model
+    # at a lower effort first when the times are estimates)
     ap.add_argument("--faster", action="store_true")
     ap.add_argument("--env", choices=ENVS, default="t3")
     ap.add_argument("--vision", action="store_true")

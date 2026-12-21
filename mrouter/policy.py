@@ -519,11 +519,14 @@ def _faster_options(base: _Routed, difficulty: str, candidates: List[Candidate],
                     exclude_subscriptions: Sequence[str]) -> List[_Routed]:
     """Each candidate's best way to run at least FASTER_MIN times faster than `base`, at most FASTER_GIVE_UP
     points below it, best first. A way with no time (`_time_at`), or with a time of the other kind (estimated
-    against exact), can't be compared and is left out."""
+    against exact), can't be compared and is left out. With estimated times, `base`'s own model at a lower effort
+    comes before every other model."""
     base_seconds, base_estimated = _time_at(base.cand, base.route, base.level)
     floor = base.scored.score - FASTER_GIVE_UP[difficulty]
     out = []
+    base_effort = LEVELS.index(_aa_effort(base.route, base.level))
     for i, c in enumerate(candidates):
+        same_model = c.model.key == base.cand.model.key
         best = None
         for j, route in enumerate(ok_routes(c.model, env, exclude_subscriptions)):
             pace, status, near, note = _usage_of(usage, route, now)
@@ -533,9 +536,13 @@ def _faster_options(base: _Routed, difficulty: str, candidates: List[Candidate],
                         or base_seconds / time[0] < FASTER_MIN - FASTER_SLACK or s.score < floor - FASTER_SLACK
                         or (difficulty == "quick" and not _passes(difficulty, s, None))):
                     continue
-                # Routes clear of their limit first; then the better score. Between equal scores: the lower
-                # usage pace, the shorter time; then catalog order and the lower effort.
-                key = (near, -s.score, round(pace / PACE_TIE), time[0], i, j, k)
+                # An estimate runs long by a factor that differs from model to model, and far less between two
+                # efforts of one model. So with estimated times the base's own model at a lower effort is the
+                # surer comparison and goes first. At a higher effort it gets no such place.
+                unsure = base_estimated and not (same_model and LEVELS.index(_aa_effort(route, lvl)) < base_effort)
+                # Routes clear of their limit first; then the surer comparison; then the better score. Between
+                # equal scores: the lower usage pace, the shorter time; then catalog order and the lower effort.
+                key = (near, unsure, -s.score, round(pace / PACE_TIE), time[0], i, j, k)
                 if best is None or key < best[0]:
                     best = (key, _Routed(c, i, route, pool_of(route), pace, status, near, lvl, s, note))
         if best is not None:
@@ -560,10 +567,11 @@ def choose_faster(task: TaskType, difficulty: str, candidates: List[Candidate], 
                   now: float, env: str, count: int = 1,
                   exclude_subscriptions: Sequence[str] = ()) -> Tuple[List[Pick], List[Pick], List[str]]:
     """The choice when the user asks for speed: the best-scoring model and effort at least FASTER_MIN times faster
-    than the normal pick (`choose`), at most FASTER_GIVE_UP points below it. Times are AA's for its own tasks, so
-    they rank speeds and promise no finish time. When nothing qualifies the normal choice stands, with a warning
-    that says why. Options near a usage limit are used only when no other qualifies, each with a warning. Same
-    arguments and return as `choose`."""
+    than the normal pick (`choose`), at most FASTER_GIVE_UP points below it. When the times are estimates, the
+    normal pick's own model at a lower effort is taken first if it qualifies, and another model only if it does
+    not. Times are AA's for its own tasks, so they rank speeds and promise no finish time. When nothing qualifies
+    the normal choice stands, with a warning that says why. Options near a usage limit are used only when no other
+    qualifies, each with a warning. Same arguments and return as `choose`."""
     chosen, rest, top, warnings = _ranked(difficulty, candidates, usage, now, env, count, exclude_subscriptions)
     picks, alternates = _band_picks(difficulty, chosen, rest, top)
     if not chosen:

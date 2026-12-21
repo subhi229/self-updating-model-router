@@ -840,6 +840,43 @@ class FasterTests(unittest.TestCase):
         self.assertIn("; about 2.5x faster than Claude Opus at xhigh (estimated), 1 point lower; ", picks[0].reason)
         self.assertEqual((picks[0].speedup, picks[0].speed_estimated), (2.5, True))
 
+    # Opus at high made good enough to count: 57 in 660 s is 1.7x faster than Opus at xhigh and 3 points lower.
+    # Sol at xhigh scores more (59) and is faster still (2.5x).
+    OPUS_HIGH_COUNTS = dict(ALL_F, **{"Claude Opus": dict(OPUS_F, high=(57.0, 4.0))})
+
+    def test_with_estimated_times_the_same_model_at_a_lower_effort_comes_first(self):
+        # an estimate compares a model with itself far better than with another model
+        _, (picks, alts, warnings) = self.run_faster("critical", estimated=True, **self.OPUS_HIGH_COUNTS)
+        self.assertEqual((keys(picks), picks[0].level, picks[0].options), (["opus"], "high", {"effort": "high"}))
+        self.assertIn("; about 1.7x faster than Claude Opus at xhigh (estimated), 3 points lower; ", picks[0].reason)
+        self.assertEqual((picks[0].speedup, picks[0].speed_estimated), (1.7, True))
+        self.assertEqual((keys(alts)[0], warnings), ("sol", []))
+
+    def test_with_exact_times_the_better_score_wins_over_the_same_model(self):
+        _, (picks, alts, _) = self.run_faster("critical", **self.OPUS_HIGH_COUNTS)
+        self.assertEqual((keys(picks), picks[0].level), (["sol"], "xhigh"))
+        self.assertIn("opus", keys(alts))
+
+    def test_with_estimated_times_another_model_is_used_when_the_same_model_has_no_faster_setting(self):
+        # Opus at high scores 48 here, 12 below its xhigh: over the limit, so the pick moves to Sol as before
+        _, (picks, _, warnings) = self.run_faster("critical", estimated=True)
+        self.assertEqual((keys(picks), picks[0].level, warnings), (["sol"], "xhigh", []))
+
+    def test_the_same_model_at_a_higher_effort_gets_no_preference(self):
+        # normal: Sol at medium (54, 180 s). Sol at high (55, 100 s) and Neon at high (57, 80 s) are both faster.
+        # Only a lower effort of the usual model goes first, so here the better score wins, estimated or exact.
+        data = {"GPT Sol": {"medium": (54.0, 0.1), "high": (55.0, 2.0)},
+                "Gemini Neon": {"medium": (50.0, 0.5), "high": (57.0, 9.0)}}
+        seconds = dict(SECONDS, **{"GPT Sol (High)": 100.0, "Gemini Neon (High)": 80.0})
+        for estimated in (True, False):
+            (normal, _, _), (picks, _, _) = self.run_faster("routine", seconds=seconds, estimated=estimated, **data)
+            self.assertEqual((keys(normal), normal[0].level), (["sol"], "medium"))
+            self.assertEqual((keys(picks), picks[0].level), (["neon"], "high"), estimated)
+
+    def test_with_estimated_times_several_picks_start_with_the_same_model(self):
+        _, (picks, _, _) = self.run_faster("critical", estimated=True, count=2, **self.OPUS_HIGH_COUNTS)
+        self.assertEqual([(p.model_key, p.level) for p in picks], [("opus", "high"), ("sol", "xhigh")])
+
     def test_an_estimated_time_is_never_compared_with_an_exact_one(self):
         # Opus's times are exact and Sol's estimated: an estimate runs several times too long, so the two say nothing
         def mixed(aa_rows):
