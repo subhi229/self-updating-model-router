@@ -9,8 +9,15 @@ import unittest
 from pathlib import Path
 
 MR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(MR))
+
+from mrouter.aa import parse_models  # noqa: E402
+from mrouter.mapping import to_look_up  # noqa: E402
+from mrouter.routes import load_routes  # noqa: E402
+
 FIXTURES = MR / "tests" / "fixtures"
 DAY = "2026-12-20"
+NOON = 1797768000  # 2026-12-20T12:00:00Z
 
 
 def row(name, creator, day, score):
@@ -119,6 +126,19 @@ class MapCliTest(unittest.TestCase):
         r = self.run_setup("map", *files, "--day", DAY)
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout
+
+    def pick(self, *args, now=NOON):
+        r = subprocess.run([sys.executable, str(MR / "pick.py"), "--root", str(self.root), "--now", str(now),
+                            "--type", "coding", "--difficulty", "hard", *args],
+                           capture_output=True, text=True, timeout=60, env=self.env)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout
+
+    def told(self, *args, now=NOON):
+        """The new models a pick names, from its `new models:` line."""
+        lines = [x for x in self.pick(*args, now=now).splitlines() if x.startswith("new models: ")]
+        self.assertLessEqual(len(lines), 1)
+        return lines[0][len("new models: "):].split(", ") if lines else []
 
     def entry(self, key):
         data = json.loads((self.root / "routes.json").read_text())
@@ -508,6 +528,53 @@ class MapCliTest(unittest.TestCase):
         self.assertEqual(self.entry("qwen3.8-max")["aa_names"], ["qwen3.8"])
         r = self.run_setup("map", "--day", DAY)
         self.assertEqual((r.returncode, r.stdout.strip()), (0, "nothing to add"))
+
+    def test_a_pick_names_new_models_nobody_has_looked_up(self):
+        self.assertCountEqual(self.told(), NEW_NAMES)
+        self.assertCountEqual(json.loads(self.pick("--json"))["new_models"], NEW_NAMES)
+
+    def test_looking_for_new_models_leaves_the_loaded_catalog_alone(self):
+        """A pick scores models with the catalog as saved: an AA name only `map` would learn must not slip in."""
+        path = self.root / "data" / "aa-latest.json"
+        aa = json.loads(path.read_text())
+        aa["data"].append(row("Qwen3.8 Max (High)", "Alibaba", "2026-10-01", 45.0))
+        routes = load_routes(self.root / "routes.json")
+        names = to_look_up(self.root / "data" / "new-models.json", routes, parse_models(aa), DAY)
+        self.assertCountEqual(names, NEW_NAMES)
+        self.assertEqual(next(m for m in routes.models if m.key == "qwen3.8-max").aa_names, [])
+
+    def test_only_t3_code_is_told_about_new_models(self):
+        """Other hosts can't ask their providers what they offer, so there is nothing for them to do."""
+        self.assertEqual(self.told("--env", "claude-code"), [])
+        self.assertEqual(json.loads(self.pick("--json", "--env", "claude-code"))["new_models"], [])
+
+    def test_models_map_looked_up_are_left_alone_for_a_week(self):
+        self.map(HELIUM)
+        rest = [n for n in NEW_NAMES if n != "Gemini Helium"]
+        self.assertEqual(self.told(), [])
+        self.assertEqual(self.told(now=NOON + 7 * 86400), [])
+        self.assertCountEqual(self.told(now=NOON + 8 * 86400), rest)  # a provider may offer them by now
+
+    def test_map_with_no_files_counts_as_a_look_up(self):
+        """An agent that can't ask its providers runs map alone, and picks stop naming the models."""
+        self.map()
+        self.assertEqual(self.told(), [])
+
+    def test_a_model_released_after_the_look_up_is_named(self):
+        self.map(HELIUM)
+        path = self.root / "data" / "aa-latest.json"
+        aa = json.loads(path.read_text())
+        aa["data"].append(row("Gemini Xenon (High)", "Google", "2026-12-21", 58.0))
+        path.write_text(json.dumps(aa))
+        self.assertEqual(self.told(now=NOON + 86400), ["Gemini Xenon"])
+
+    def test_an_unreadable_look_up_record_counts_as_none(self):
+        self.map(HELIUM)
+        record = self.root / "data" / "new-models.json"
+        self.assertTrue(record.exists())
+        for junk in ("{not json", "[1, 2]", json.dumps({"gemini krypton": 5})):
+            record.write_text(junk)
+            self.assertIn("Gemini Krypton", self.told(), junk)
 
 
 if __name__ == "__main__":

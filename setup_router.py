@@ -27,7 +27,7 @@ sys.path.insert(0, str(ROOT))
 
 from mrouter.aa import display_name, find_api_key, parse_models, read_saved  # noqa: E402
 from mrouter.files import locked, write_atomic  # noqa: E402
-from mrouter.mapping import learn_aa_names, map_offers  # noqa: E402
+from mrouter.mapping import LOOKED_UP, learn_aa_names, looked_up, map_offers  # noqa: E402
 from mrouter.policy import match_aa, new_models  # noqa: E402
 from mrouter.routes import (STATUSES, RoutesError, effort_value, load_or_exit, load_routes, never_route,  # noqa: E402
                             options_for, save_routes)
@@ -146,6 +146,8 @@ def cmd_map(root: Path, files, day: str) -> int:
                 shutil.copyfile(path, backup)
             save_routes(routes, path)
             lines.append("backup: data/%s. New routes are unchecked until a ping marks them." % backup.name)
+        # Picks name new models until a look-up is on record, then leave them alone for a week.
+        write_atomic(root / "data" / LOOKED_UP, json.dumps(looked_up(routes, models, day), indent=1))
     print("\n".join(lines))
     return 0
 
