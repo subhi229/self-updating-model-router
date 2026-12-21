@@ -2,7 +2,7 @@
 
 **An agent skill that picks the best model and effort for every subagent, using live [Artificial Analysis](https://artificialanalysis.ai) rankings, and spreads the work across all your AI subscriptions so no single one runs out first.**
 
-The rankings update themselves, and so does the model list. When Gemini 4 Neon overtakes the field on legal work, your legal tasks move to it, with no prompt to edit. When Gemini Helium ships, the weekly refresh ranks it, adds the routes your subscriptions offer for it, checks that they answer, and starts routing to it.
+The rankings update themselves, and so does the model list. When a model overtakes the field on one kind of work, those tasks move to it, with no prompt to edit. When a new model ships, the weekly refresh ranks it, adds the routes your subscriptions offer for it, checks that they answer, and starts routing to it.
 
 ![Rankings: self-updating](https://img.shields.io/badge/rankings-self--updating-2ea44f)
 ![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-3776AB)
@@ -342,7 +342,7 @@ Every script that reads `routes.json` stops with exit 1 and one line naming the 
   ```
 
   `setup_router.py check` notes a name here that matches no pool.
-- **New models are added for you** in T3 Code. When Gemini Helium ships, the next refresh ranks it, asks T3 Code which of your providers offer it, and adds an entry with a route for each. The ping then marks each route ok or failed. The entry takes vision and context from the model's family, or from the vendor's newest model when the family is new, and is premium only if its family is. When every route of a model is relabelled as a newer version of it (a dated DeepSeek release, say), the entry switches to that version. A model no provider offers yet stays in `scorecard.md`, marked "not in routes.json", until one does. Mapping never removes or changes routes: to keep a model out, mark its routes `blocked` instead of deleting its entry. On other hosts, or to add a model yourself, copy an entry and change its fields.
+- **New models are added for you** in T3 Code. When a new model ships, the next refresh ranks it, asks T3 Code which of your providers offer it, and adds an entry with a route for each. The ping then marks each route ok or failed. The entry takes vision and context from the model's family, or from the vendor's newest model when the family is new, and is premium only if its family is. When every route of a model is relabelled as a newer version of it (a dated DeepSeek release, say), the entry switches to that version. A model no provider offers yet stays in `scorecard.md`, marked "not in routes.json", until one does. Mapping never removes or changes routes: to keep a model out, mark its routes `blocked` instead of deleting its entry. On other hosts, or to add a model yourself, copy an entry and change its fields.
 
 ## Privacy and network calls
 
