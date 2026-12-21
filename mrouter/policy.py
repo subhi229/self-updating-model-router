@@ -23,6 +23,14 @@ BAND = {"routine": 5.0, "hard": 3.0}
 QUICK_FLOOR = 25.0
 PACE_TIE = 0.1
 COUNCIL_SIZE = 3
+# A faster pick, made only on request (`choose_faster`): at least this many times faster than the normal pick,
+FASTER_MIN = 1.5
+# at most this many points below it,
+FASTER_GIVE_UP = {"quick": 5.0, "routine": 10.0, "hard": 6.0, "critical": 6.0}
+# and at one of these efforts. Critical work may drop below xhigh for it. Low stays for quick work only, and max
+# is never picked.
+FASTER_RANGE = {"quick": ("low", "medium"), "routine": ("medium", "high"), "hard": ("medium", "high"),
+                "critical": ("medium", "xhigh")}
 
 
 @dataclass(frozen=True)
@@ -34,6 +42,8 @@ class Scored:
     cost: Optional[float]
     intelligence: Optional[float]
     effort: Optional[str] = None
+    seconds: Optional[float] = None  # AA's time per task at this effort; only `choose_faster` reads it
+    seconds_estimated: bool = False
 
 
 @dataclass
@@ -44,6 +54,8 @@ class Candidate:
     score_source: str
     cost: Optional[float]
     efforts: Dict[str, Scored] = field(default_factory=dict)  # by AA effort; empty without per-effort scores
+    seconds: Optional[float] = None  # time per task of the row that gave `score`
+    seconds_estimated: bool = False
 
 
 @dataclass
@@ -61,6 +73,8 @@ class Pick:
     level: str  # the effort level the options set, from LEVELS
     next_level: Optional[str] = None  # the next level up to xhigh that changes the options: the retry step
     near_limit: bool = False  # the route is near a usage limit (only a named pick, or a pick with no other choice)
+    speedup: Optional[float] = None  # a faster pick: how many times faster than the normal pick
+    speed_estimated: bool = False  # the speedup comes from estimated times
     # `subscription` holds the usage pool: the subscription, or an Antigravity pool (`pool_of`).
 
 
@@ -244,12 +258,14 @@ def eligible(task: TaskType, difficulty: str, routes: Routes, aa_by_key: Dict[st
         for effort, row in efforts_by_key.get(m.key, {}).items():
             s, src = task_score(row, task, elo)
             if s is not None:
-                efforts[effort] = Scored(s, src, row.cost_per_task, row.intelligence, effort)
+                efforts[effort] = Scored(s, src, row.cost_per_task, row.intelligence, effort, row.task_seconds,
+                                         row.time_estimated)
         score, source = task_score(aa, task, elo)
-        cost = aa.cost_per_task
+        cost, seconds, estimated = aa.cost_per_task, aa.task_seconds, aa.time_estimated
         if score is None and efforts:  # the best row has no score for this task, but its effort rows do
             best = max(efforts.values(), key=lambda s: s.score)
             score, source, cost = best.score, best.source, best.cost
+            seconds, estimated = best.seconds, best.seconds_estimated
         efforts = efforts if len(efforts) >= 2 else {}
         if (score is None
                 or (m.premium and difficulty != "critical")
@@ -258,7 +274,7 @@ def eligible(task: TaskType, difficulty: str, routes: Routes, aa_by_key: Dict[st
                 or m.context_tokens < min_context
                 or not ok_routes(m, env, exclude_subscriptions)):
             continue
-        out.append(Candidate(m, aa, score, source, cost, efforts))
+        out.append(Candidate(m, aa, score, source, cost, efforts, seconds, estimated))
     return out
 
 
@@ -271,11 +287,12 @@ def _aa_effort(route: Route, level: str) -> str:
 
 def _score_at(c: Candidate, route: Route, level: str) -> Optional[Scored]:
     """`c`'s numbers when `route` runs it at `level`: AA's row for that effort. When AA skipped that effort, the
-    next lower row's score and the next higher row's cost stand in; None when there is no lower row (the model
-    is left out at that effort). Without
-    per-effort scores or an effort setting: its best row."""
+    next lower row's score and the next higher row's cost and time stand in; None when there is no lower row (the
+    model is left out at that effort). With no higher row the time is unknown: the lower row's would be too
+    short. Without per-effort scores or an effort setting: its best row."""
     if not (c.efforts and route.effort_option):
-        return Scored(c.score, c.score_source, c.cost, c.aa.intelligence if c.aa else None)
+        return Scored(c.score, c.score_source, c.cost, c.aa.intelligence if c.aa else None, None, c.seconds,
+                      c.seconds_estimated)
     value = _aa_effort(route, level)
     if value in c.efforts:
         return c.efforts[value]
@@ -284,33 +301,38 @@ def _score_at(c: Candidate, route: Route, level: str) -> Optional[Scored]:
     higher = [c.efforts[e] for e in EFFORTS[i + 1:] if e in c.efforts]
     if not lower:
         return None
-    return replace(lower[-1], cost=higher[0].cost) if higher else lower[-1]
+    if not higher:
+        return replace(lower[-1], seconds=None)
+    return replace(lower[-1], cost=higher[0].cost, seconds=higher[0].seconds,
+                   seconds_estimated=higher[0].seconds_estimated)
 
 
-def _range(difficulty: str) -> List[str]:
-    lo, hi = EFFORT_RANGE[difficulty]
+def _range(difficulty: str, ranges: Dict[str, Tuple[str, str]] = EFFORT_RANGE) -> List[str]:
+    lo, hi = ranges[difficulty]
     return list(LEVELS[LEVELS.index(lo):LEVELS.index(hi) + 1])
 
 
-def _route_levels(route: Route, difficulty: str) -> List[str]:
+def _route_levels(route: Route, difficulty: str, ranges: Dict[str, Tuple[str, str]] = EFFORT_RANGE) -> List[str]:
     """The difficulty's levels whose value on `route` stays within its range (thinking budgets count as the
     level they stand for, `_aa_effort`). A provider with no high setting may map high to its xhigh, one with no
     medium setting medium to its low. A route that can't reach the range's
-    bottom (one that tops out at high, at critical) keeps its levels: it sends its best."""
-    lo, hi = (EFFORTS.index(e) for e in EFFORT_RANGE[difficulty])
+    bottom (one that tops out at high, at critical) keeps its levels: it sends its best. `ranges` is the table
+    of ranges: `EFFORT_RANGE`, or `FASTER_RANGE` for a faster pick."""
+    lo, hi = (EFFORTS.index(e) for e in ranges[difficulty])
 
     def sent(lvl: str) -> Optional[int]:
         return EFFORTS.index(_aa_effort(route, lvl)) if route.effort_option else None
 
-    ok = [lvl for lvl in _range(difficulty) if sent(lvl) is None or sent(lvl) <= hi]
+    ok = [lvl for lvl in _range(difficulty, ranges) if sent(lvl) is None or sent(lvl) <= hi]
     return [lvl for lvl in ok if sent(lvl) is None or sent(lvl) >= lo] or ok
 
 
-def _levels(c: Candidate, route: Route, difficulty: str, fixed: bool = False) -> List[str]:
+def _levels(c: Candidate, route: Route, difficulty: str, fixed: bool = False,
+            ranges: Dict[str, Tuple[str, str]] = EFFORT_RANGE) -> List[str]:
     """Levels an automatic pick may run `c` at on `route` (`_route_levels`). With per-effort scores, unless `fixed`
     (councils): all of them. Otherwise the difficulty's own level, or the range's other level when the route can't
     send the own one."""
-    ok = _route_levels(route, difficulty)
+    ok = _route_levels(route, difficulty, ranges)
     if c.efforts and route.effort_option and not fixed:
         return ok
     own = EFFORT_FOR[difficulty]
@@ -392,13 +414,14 @@ def _pace_text(sub: str, pace: float, status: str, note: str) -> str:
     return f"{sub} pace {pace:.2f}" + (" (unknown)" if status != "ok" else "") + (f" ({note})" if note else "")
 
 
-def _to_pick(r: _Routed, why: str) -> Pick:
+def _to_pick(r: _Routed, why: str, speedup: Optional[float] = None, speed_estimated: bool = False) -> Pick:
     c, s = r.cand, r.scored
     sent = _aa_effort(r.route, r.level) if r.route.effort_option else ""
     at = (f", at {s.effort}" if s.effort == sent else f", {s.effort}'s score: no AA row at {sent}") if s.effort else ""
     reason = f"score {s.score:.0f} ({s.source}{at}); {why}; {_pace_text(r.sub, r.pace, r.status, r.note)}"
     return Pick(c.model.key, c.model.name, r.route.provider, r.route.model, options_for(r.route, r.level),
-                r.sub, r.pace, r.status, s.score, reason, r.level, _next_level(r.route, r.level), r.near)
+                r.sub, r.pace, r.status, s.score, reason, r.level, _next_level(r.route, r.level), r.near,
+                speedup, speed_estimated)
 
 
 def _order_key(difficulty: str, r: _Routed) -> tuple:
@@ -418,27 +441,9 @@ def _band_text(difficulty: str, score: float, top: Optional[float]) -> str:
     return f"next best below top {top:.0f}"
 
 
-def choose(task: TaskType, difficulty: str, candidates: List[Candidate], usage: Dict[str, SubscriptionUsage],
-           now: float, env: str, count: int = 1,
-           exclude_subscriptions: Sequence[str] = ()) -> Tuple[List[Pick], List[Pick], List[str]]:
-    """Policy B. Returns (picks, alternates, warnings). Candidates are in catalog order, as `eligible` returns them.
-    Each candidate is scored at the effort it would run at (`_route_ranked`)."""
-    top = _band_top(difficulty, candidates, env, exclude_subscriptions) if difficulty in BAND else None
-    if difficulty in BAND and top is None:
-        return [], [], []
-    routed = _route_ranked(candidates, difficulty, top, env, usage, now, exclude_subscriptions)
-    if not routed:
-        return [], [], []
-    if difficulty == "critical":
-        top = max(r.scored.score for r in routed)
-    warnings: List[str] = []
-    pool = [r for r in routed if not r.near]
-    if not pool:
-        # Nothing qualifying is clear of its limit: use the near-limit ones rather than nothing.
-        pool = routed
-        warnings.append("all candidates near limit")
-    ordered = sorted(pool, key=lambda r: _order_key(difficulty, r))
-
+def _spread(ordered: List[_Routed], count: int) -> Tuple[List[_Routed], List[_Routed]]:
+    """(`count` of `ordered`, the rest). Each one chosen is the first on a subscription not used yet, or the
+    first left; when none is left the list starts over. The rest has unused subscriptions first."""
     chosen: List[_Routed] = []
     remaining = list(ordered)
     used = set()
@@ -449,12 +454,122 @@ def choose(task: TaskType, difficulty: str, candidates: List[Candidate], usage: 
         remaining = [x for x in remaining if x is not r]
         used.add(r.sub)
         chosen.append(r)
-
     picked = {r.idx for r in chosen}
-    rest = sorted((r for r in ordered if r.idx not in picked), key=lambda r: r.sub in used)
-    picks = [_to_pick(r, _band_text(difficulty, r.scored.score, top)) for r in chosen]
-    alternates = [_to_pick(r, _band_text(difficulty, r.scored.score, top)) for r in rest[:2]]
+    return chosen, sorted((r for r in ordered if r.idx not in picked), key=lambda r: r.sub in used)
+
+
+def _ranked(difficulty: str, candidates: List[Candidate], usage: Dict[str, SubscriptionUsage], now: float, env: str,
+            count: int, exclude_subscriptions: Sequence[str]
+            ) -> Tuple[List[_Routed], List[_Routed], Optional[float], List[str]]:
+    """Policy B: (chosen, the rest in order, the top score, warnings)."""
+    top = _band_top(difficulty, candidates, env, exclude_subscriptions) if difficulty in BAND else None
+    if difficulty in BAND and top is None:
+        return [], [], None, []
+    routed = _route_ranked(candidates, difficulty, top, env, usage, now, exclude_subscriptions)
+    if not routed:
+        return [], [], None, []
+    if difficulty == "critical":
+        top = max(r.scored.score for r in routed)
+    warnings: List[str] = []
+    pool = [r for r in routed if not r.near]
+    if not pool:
+        # Nothing qualifying is clear of its limit: use the near-limit ones rather than nothing.
+        pool = routed
+        warnings.append("all candidates near limit")
+    chosen, rest = _spread(sorted(pool, key=lambda r: _order_key(difficulty, r)), count)
+    return chosen, rest, top, warnings
+
+
+def _band_picks(difficulty: str, chosen: List[_Routed], rest: List[_Routed],
+                top: Optional[float]) -> Tuple[List[Pick], List[Pick]]:
+    return ([_to_pick(r, _band_text(difficulty, r.scored.score, top)) for r in chosen],
+            [_to_pick(r, _band_text(difficulty, r.scored.score, top)) for r in rest[:2]])
+
+
+def choose(task: TaskType, difficulty: str, candidates: List[Candidate], usage: Dict[str, SubscriptionUsage],
+           now: float, env: str, count: int = 1,
+           exclude_subscriptions: Sequence[str] = ()) -> Tuple[List[Pick], List[Pick], List[str]]:
+    """Policy B. Returns (picks, alternates, warnings). Candidates are in catalog order, as `eligible` returns them.
+    Each candidate is scored at the effort it would run at (`_route_ranked`)."""
+    chosen, rest, top, warnings = _ranked(difficulty, candidates, usage, now, env, count, exclude_subscriptions)
+    picks, alternates = _band_picks(difficulty, chosen, rest, top)
     return picks, alternates, warnings
+
+
+def _ran_at(r: _Routed) -> str:
+    """The effort `r` runs at: what its route sends."""
+    return _aa_effort(r.route, r.level) if r.route.effort_option else r.level
+
+
+def _faster_options(base: _Routed, difficulty: str, candidates: List[Candidate],
+                    usage: Dict[str, SubscriptionUsage], now: float, env: str,
+                    exclude_subscriptions: Sequence[str]) -> List[_Routed]:
+    """Each candidate's best way to run at least FASTER_MIN times faster than `base`, at most FASTER_GIVE_UP
+    points below it, best first. A way with no time, or with a time of the other kind (estimated against
+    exact), can't be compared and is left out."""
+    floor = base.scored.score - FASTER_GIVE_UP[difficulty]
+    out = []
+    for i, c in enumerate(candidates):
+        best = None
+        for j, route in enumerate(ok_routes(c.model, env, exclude_subscriptions)):
+            pace, status, near, note = _usage_of(usage, route, now)
+            for k, lvl in enumerate(_levels(c, route, difficulty, ranges=FASTER_RANGE)):
+                s = _score_at(c, route, lvl)
+                if (s is None or not s.seconds or s.seconds_estimated != base.scored.seconds_estimated
+                        or base.scored.seconds / s.seconds < FASTER_MIN or s.score < floor
+                        or (difficulty == "quick" and not _passes(difficulty, s, None))):
+                    continue
+                # Routes clear of their limit first; then the better score in whole points, the lower usage
+                # pace, the shorter time; then catalog order and the lower effort.
+                key = (near, -round(s.score), round(pace / PACE_TIE), s.seconds, i, j, k)
+                if best is None or key < best[0]:
+                    best = (key, _Routed(c, i, route, pool_of(route), pace, status, near, lvl, s, note))
+        if best is not None:
+            out.append(best)
+    return [r for _, r in sorted(out, key=lambda b: b[0])]
+
+
+def _trade_text(base: _Routed, r: _Routed) -> str:
+    times = base.scored.seconds / r.scored.seconds
+    points = round(r.scored.score) - round(base.scored.score)
+    change = "same score" if not points else "%d point%s %s" % (
+        abs(points), "" if abs(points) == 1 else "s", "higher" if points > 0 else "lower")
+    than = f"{times:.1f}x faster than {base.cand.model.name} at {_ran_at(base)}"
+    return (f"about {than} (estimated)" if r.scored.seconds_estimated else than) + ", " + change
+
+
+def choose_faster(task: TaskType, difficulty: str, candidates: List[Candidate], usage: Dict[str, SubscriptionUsage],
+                  now: float, env: str, count: int = 1,
+                  exclude_subscriptions: Sequence[str] = ()) -> Tuple[List[Pick], List[Pick], List[str]]:
+    """The choice when the user asks for speed: the best-scoring model and effort at least FASTER_MIN times faster
+    than the normal pick (`choose`), at most FASTER_GIVE_UP points below it. Times are AA's for its own tasks, so
+    they rank speeds and promise no finish time. When nothing qualifies the normal choice stands, with a warning
+    that says why. Same arguments and return as `choose`."""
+    chosen, rest, top, warnings = _ranked(difficulty, candidates, usage, now, env, count, exclude_subscriptions)
+    picks, alternates = _band_picks(difficulty, chosen, rest, top)
+    if not chosen:
+        return picks, alternates, warnings
+    base = chosen[0]
+    name = f"{base.cand.model.name} at {_ran_at(base)}"
+
+    def stays(why: str) -> Tuple[List[Pick], List[Pick], List[str]]:
+        return picks, alternates, warnings + ["no faster pick: " + why]
+
+    if not base.scored.seconds:
+        return stays(f"no timing for {name}")
+    options = _faster_options(base, difficulty, candidates, usage, now, env, exclude_subscriptions)
+    if not options:
+        return stays(f"nothing at least {FASTER_MIN:g}x faster within {FASTER_GIVE_UP[difficulty]:.0f} points of {name}")
+    clear = [r for r in options if not r.near]
+    if not clear and not base.near:
+        # A run cut off at a usage limit is slower than the normal pick.
+        return stays("every faster option is near its usage limit")
+    faster, others = _spread(clear or options, count)
+
+    def pick(r: _Routed) -> Pick:
+        return _to_pick(r, _trade_text(base, r), round(base.scored.seconds / r.scored.seconds, 1),
+                        r.scored.seconds_estimated)
+    return [pick(r) for r in faster], [pick(r) for r in others[:2]], [] if clear else ["all candidates near limit"]
 
 
 def council_difficulty(difficulty: str) -> str:

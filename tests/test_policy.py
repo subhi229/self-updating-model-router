@@ -3,7 +3,8 @@ from dataclasses import replace
 
 from mrouter.aa import AAModel
 from mrouter.pace import SubscriptionUsage, Window
-from mrouter.policy import best_route, choose, council, eligible, match_aa, match_efforts, named_pick
+from mrouter.policy import (best_route, choose, choose_faster, council, eligible, match_aa, match_efforts,
+                            named_pick)
 from mrouter.routes import LEVELS, ModelEntry, Route, Routes
 from mrouter.scoring import TASK_TYPES
 
@@ -746,6 +747,243 @@ class CouncilLimitTests(unittest.TestCase):
         picks, warnings = self.council(0.95)
         self.assertEqual(keys(picks), ["fable", "sol", "neon"])
         self.assertEqual(warnings, ["Claude Fable is near its usage limit on claude"])
+
+
+def timed(aa_rows, seconds, estimated=False):
+    """Give each AA row a time per task: seconds maps "Name (Effort)" -> seconds."""
+    return [replace(r, task_seconds=seconds.get(r.name), time_estimated=estimated) for r in aa_rows]
+
+
+# Made-up scores and times. effort -> (score, cost per task)
+SOL_F = {"medium": (54.0, 1.0), "high": (58.0, 2.0), "xhigh": (59.0, 4.0)}
+NEON_F = {"medium": (52.0, 0.5), "high": (57.0, 1.0), "xhigh": (59.0, 3.0)}  # its route stops at high
+OPUS_F = {"medium": (45.0, 2.0), "high": (48.0, 4.0), "xhigh": (60.0, 9.0)}
+SECONDS = {"GPT Sol (Medium)": 180.0, "GPT Sol (High)": 300.0, "GPT Sol (Xhigh)": 440.0,
+           "Gemini Neon (Medium)": 440.0, "Gemini Neon (High)": 800.0, "Gemini Neon (Xhigh)": 1200.0,
+           "Claude Opus (Medium)": 480.0, "Claude Opus (High)": 660.0, "Claude Opus (Xhigh)": 1100.0}
+ALL_F = {"Claude Opus": OPUS_F, "GPT Sol": SOL_F, "Gemini Neon": NEON_F}
+EVEN = dict(claude=0.5, codex=0.5, antigravity_gemini=0.5, antigravity_claude_gpt=0.5)
+
+
+class FasterTests(unittest.TestCase):
+    """On request, a pick moves to the best-scoring model and effort that is at least 1.5 times faster."""
+
+    def setUp(self):
+        self.routes = catalog()
+
+    def run_faster(self, difficulty, seconds=SECONDS, estimated=False, u=None, count=1, task=CODING, **data):
+        """(the normal choice, the faster choice), both as (picks, alternates, warnings)."""
+        aa_rows = [r for name, levels in (data or ALL_F).items() for r in rows(name, **levels)]
+        aa_rows = timed(aa_rows, seconds, estimated) if isinstance(seconds, dict) else seconds(aa_rows)
+        cands = eligible(task, difficulty, self.routes, match_aa(self.routes, aa_rows), "t3",
+                         efforts_by_key=match_efforts(self.routes, aa_rows))
+        u = usage(**EVEN) if u is None else u
+        return choose(task, difficulty, cands, u, NOW, "t3", count), \
+            choose_faster(task, difficulty, cands, u, NOW, "t3", count)
+
+    def test_critical_moves_to_the_best_score_at_least_1_5x_faster(self):
+        # normal: Opus at xhigh (60, 1100 s). Sol at xhigh scores 59 and takes 440 s: 2.5x faster, 1 point lower.
+        (normal, _, _), (picks, _, warnings) = self.run_faster("critical")
+        self.assertEqual((keys(normal), normal[0].level), (["opus"], "xhigh"))
+        self.assertEqual((keys(picks), picks[0].level, picks[0].score), (["sol"], "xhigh", 59.0))
+        self.assertEqual((picks[0].speedup, picks[0].speed_estimated), (2.5, False))
+        self.assertEqual(picks[0].reason, "score 59 (overall, at xhigh); 2.5x faster than Claude Opus at xhigh, "
+                                          "1 point lower; codex pace 0.50")
+        self.assertEqual(warnings, [])
+
+    def test_a_lower_effort_of_the_same_model_counts(self):
+        # only Sol: normal is Sol at xhigh (440 s); Sol at high (300 s) is 1.47x, not enough; medium (180 s) is 2.4x
+        _, (picks, _, _) = self.run_faster("critical", **{"GPT Sol": SOL_F})
+        self.assertEqual((keys(picks), picks[0].level, picks[0].options), (["sol"], "medium", {"reasoningEffort": "medium"}))
+        self.assertIn("2.4x faster than GPT Sol at xhigh, 5 points lower", picks[0].reason)
+        self.assertEqual(picks[0].speedup, 2.4)
+
+    def test_gives_up_no_more_than_the_limit(self):
+        # as above, but Sol at medium scores 52: 7 below 59, over critical's 6
+        sol = dict(SOL_F, medium=(52.0, 1.0))
+        (normal, _, _), (picks, _, warnings) = self.run_faster("critical", **{"GPT Sol": sol})
+        self.assertEqual((keys(picks), picks[0].level, picks[0].reason), (keys(normal), "xhigh", normal[0].reason))
+        self.assertEqual(warnings, ["no faster pick: nothing at least 1.5x faster within 6 points of GPT Sol at xhigh"])
+        self.assertIsNone(picks[0].speedup)
+
+    def test_each_difficulty_has_its_own_limit(self):
+        # Sol at medium (the normal pick) against Neon at medium, ten times faster and a set number of points lower
+        seconds = dict(SECONDS, **{"Gemini Neon (Medium)": 18.0})
+        for difficulty, limit in (("routine", 10), ("hard", 6)):
+            for lower, moves in ((limit, True), (limit + 1, False)):
+                data = {"GPT Sol": {"medium": (54.0, 0.1), "high": (54.0, 2.0)},
+                        "Gemini Neon": {"medium": (54.0 - lower, 0.5), "high": (54.0 - lower, 9.0)}}
+                (normal, _, _), (picks, _, _) = self.run_faster(difficulty, seconds=seconds, **data)
+                self.assertEqual((keys(normal), normal[0].level), (["sol"], "medium"), (difficulty, lower))
+                self.assertEqual(keys(picks), ["neon"] if moves else ["sol"], (difficulty, lower))
+
+    def test_the_fastest_pick_stays_with_a_warning(self):
+        (normal, _, _), (picks, _, warnings) = self.run_faster("routine", **{"GPT Sol": SOL_F})
+        self.assertEqual((keys(picks), picks[0].level), (["sol"], "medium"))
+        self.assertEqual(warnings, ["no faster pick: nothing at least 1.5x faster within 10 points of GPT Sol at medium"])
+
+    def test_an_option_without_timing_is_skipped(self):
+        seconds = {k: v for k, v in SECONDS.items() if not k.startswith("GPT Sol")}
+        _, (picks, _, warnings) = self.run_faster("critical", seconds=seconds)
+        # Sol can't be compared. Neon's route stops at high (57, 800 s), only 1.4x faster than Opus: nothing qualifies
+        self.assertEqual((keys(picks), picks[0].level), (["opus"], "xhigh"))
+        self.assertEqual(warnings, ["no faster pick: nothing at least 1.5x faster within 6 points of Claude Opus at xhigh"])
+
+    def test_no_timing_for_the_normal_pick(self):
+        seconds = {k: v for k, v in SECONDS.items() if not k.startswith("Claude Opus")}
+        (normal, alts, _), faster = self.run_faster("critical", seconds=seconds)
+        self.assertEqual(faster, (normal, alts, ["no faster pick: no timing for Claude Opus at xhigh"]))
+
+    def test_estimated_timings_are_marked(self):
+        _, (picks, _, _) = self.run_faster("critical", estimated=True)
+        self.assertIn("; about 2.5x faster than Claude Opus at xhigh (estimated), 1 point lower; ", picks[0].reason)
+        self.assertEqual((picks[0].speedup, picks[0].speed_estimated), (2.5, True))
+
+    def test_an_estimated_time_is_never_compared_with_an_exact_one(self):
+        # Opus's times are exact and Sol's estimated: an estimate runs several times too long, so the two say nothing
+        def mixed(aa_rows):
+            return [replace(r, task_seconds=SECONDS[r.name], time_estimated=r.name.startswith("GPT Sol"))
+                    for r in aa_rows]
+        _, (picks, _, warnings) = self.run_faster("critical", seconds=mixed)
+        self.assertEqual(keys(picks), ["opus"])
+        self.assertEqual(len(warnings), 1)
+
+    def test_equal_scores_go_to_the_lower_usage_pace_then_the_faster(self):
+        # Neon at high also scores 59 here, in 300 s to Sol's 440 s: with even usage the faster one wins
+        data = dict(ALL_F, **{"Gemini Neon": dict(NEON_F, high=(59.0, 1.0))})
+        seconds = dict(SECONDS, **{"Gemini Neon (High)": 300.0})
+        _, (picks, alts, _) = self.run_faster("critical", seconds=seconds, **data)
+        self.assertEqual((keys(picks), picks[0].options, keys(alts)), (["neon"], {"thought_level": "high"}, ["sol"]))
+        self.assertEqual(picks[0].level, "high")  # its route sends high for xhigh too: the lower level is named
+        # with Neon's pool busy, Sol wins on usage pace though it is slower
+        u = usage(claude=0.5, codex=0.2, antigravity_gemini=0.9, antigravity_claude_gpt=0.5)
+        _, (picks, alts, _) = self.run_faster("critical", seconds=seconds, u=u, **data)
+        self.assertEqual((keys(picks), keys(alts)), (["sol"], ["neon"]))
+
+    def test_a_higher_scoring_faster_option_says_so(self):
+        # hard takes the cheapest model in the band: Neon at high (57, 800 s). Sol at high scores 58 in 300 s.
+        (normal, _, _), (picks, _, _) = self.run_faster("hard")
+        self.assertEqual((keys(normal), normal[0].level, normal[0].score), (["neon"], "high", 57.0))
+        self.assertEqual((keys(picks), picks[0].level), (["sol"], "high"))
+        self.assertIn("2.7x faster than Gemini Neon at high, 1 point higher", picks[0].reason)
+
+    def test_the_trade_is_worded_in_whole_points(self):
+        for sol, words in (({"xhigh": (60.0, 4.0)}, "same score"),
+                           ({"high": (56.0, 2.0), "xhigh": (57.0, 4.0)}, "3 points lower")):
+            _, (picks, _, _) = self.run_faster("critical", **dict(ALL_F, **{"GPT Sol": dict(SOL_F, **sol)}))
+            self.assertIn("; 2.5x faster than Claude Opus at xhigh, %s; " % words, picks[0].reason)
+        _, (picks, _, _) = self.run_faster("hard", **dict(ALL_F, **{"GPT Sol": dict(SOL_F, high=(60.0, 2.0))}))
+        self.assertIn("; 2.7x faster than Gemini Neon at high, 3 points higher; ", picks[0].reason)
+
+    def test_count_repeats_the_options_when_they_run_out(self):
+        _, (picks, alts, _) = self.run_faster("critical", count=3)
+        self.assertEqual((keys(picks), alts), (["sol", "sol", "sol"], []))
+        self.assertTrue(all(p.speedup == 2.5 for p in picks))
+
+    def test_count_spreads_the_options_across_subscriptions(self):
+        # by score: Sol (59), Sol Mini (58), Neon (57). Both Sols draw on Codex, so the second pick is Neon.
+        self.routes.models.append(entry("mini", "GPT Sol Mini", "openai",
+                                        [route("codex", "gpt-sol-mini", option="reasoningEffort")]))
+        data = dict(ALL_F, **{"GPT Sol Mini": {"high": (50.0, 0.5), "xhigh": (58.0, 1.0)}})
+        seconds = dict(SECONDS, **{"GPT Sol Mini (High)": 200.0, "GPT Sol Mini (Xhigh)": 400.0,
+                                   "Gemini Neon (High)": 700.0})
+        _, (picks, alts, _) = self.run_faster("critical", seconds=seconds, count=2, **data)
+        self.assertEqual((keys(picks), keys(alts)), (["sol", "neon"], ["mini"]))
+
+    def test_never_runs_at_low_or_max(self):
+        sol = dict(SOL_F, low=(58.5, 0.2), max=(59.0, 9.0))
+        seconds = dict(SECONDS, **{"GPT Sol (Low)": 30.0, "GPT Sol (Max)": 20.0})
+        _, (picks, _, _) = self.run_faster("critical", seconds=seconds, **{"GPT Sol": sol})
+        self.assertEqual(picks[0].level, "medium")
+
+    def quick(self, sol_low_seconds):
+        # normal: the cheapest above the floor of 25, Sol at medium (180 s). Neon at low is fast but scores 24.
+        data = {"GPT Sol": {"low": (26.0, 0.9), "medium": (28.0, 0.1)},
+                "Gemini Neon": {"low": (24.0, 5.0), "medium": (40.0, 6.0)}}
+        seconds = {"GPT Sol (Low)": sol_low_seconds, "GPT Sol (Medium)": 180.0,
+                   "Gemini Neon (Low)": 10.0, "Gemini Neon (Medium)": 170.0}
+        (normal, _, _), faster = self.run_faster("quick", seconds=seconds, task=TASK_TYPES["quick"], **data)
+        self.assertEqual((keys(normal), normal[0].level), (["sol"], "medium"))
+        return faster
+
+    def test_quick_work_may_run_at_low(self):
+        picks, _, _ = self.quick(60.0)
+        self.assertEqual((keys(picks), picks[0].level, picks[0].speedup), (["sol"], "low", 3.0))
+
+    def test_quick_work_keeps_its_floor(self):
+        # Sol at low is only 1.2x faster. Neon at low is 18x faster and within 5 points, but below the floor.
+        picks, _, warnings = self.quick(150.0)
+        self.assertEqual((keys(picks), picks[0].level), (["sol"], "medium"))
+        self.assertEqual(warnings, ["no faster pick: nothing at least 1.5x faster within 5 points of GPT Sol at medium"])
+
+    def test_an_option_near_its_usage_limit_is_left_out(self):
+        # Sol is the only faster option, and Codex is near its limit: a run cut off there would be slower still
+        u = usage(claude=0.5, codex=(0.95, 0.5), antigravity_gemini=0.5, antigravity_claude_gpt=0.5)
+        (normal, _, _), (picks, _, warnings) = self.run_faster("critical", u=u)
+        self.assertEqual((keys(picks), picks[0].reason), (["opus"], normal[0].reason))
+        self.assertEqual(warnings, ["no faster pick: every faster option is near its usage limit"])
+
+    def test_a_model_runs_on_its_route_clear_of_the_limit(self):
+        # Opus at medium is a faster option on both its routes. Claude is near its limit, at a lower pace than
+        # Antigravity: the option is the Antigravity route.
+        data = dict(ALL_F, **{"Claude Opus": dict(OPUS_F, medium=(56.0, 2.0))})
+        seconds = dict(SECONDS, **{"Claude Opus (Medium)": 200.0})
+        u = usage(claude=(0.92, 0.99), codex=0.5, antigravity_gemini=0.5, antigravity_claude_gpt=(0.6, 0.4))
+        (normal, _, _), (picks, alts, _) = self.run_faster("hard", seconds=seconds, u=u, **data)
+        # Neon itself at medium (52, 440 s) is a faster option too
+        self.assertEqual((keys(normal), keys(picks), keys(alts)), (["neon"], ["sol"], ["opus", "neon"]))
+        self.assertEqual((alts[0].provider, alts[0].near_limit, alts[0].speedup), ("antigravity", False, 4.0))
+
+    def test_when_every_route_is_near_its_limit_a_faster_one_is_still_picked(self):
+        near = (0.95, 0.5)
+        u = usage(claude=near, codex=near, antigravity_gemini=near, antigravity_claude_gpt=near)
+        (normal, _, normal_warnings), (picks, _, warnings) = self.run_faster("critical", u=u)
+        self.assertEqual((keys(normal), normal_warnings), (["opus"], ["all candidates near limit"]))
+        self.assertEqual((keys(picks), picks[0].near_limit), (["sol"], True))
+        self.assertEqual(warnings, ["all candidates near limit"])
+
+    def test_an_effort_aa_skipped_takes_the_next_higher_rows_time(self):
+        # AA ran Sol at low and xhigh only. At medium or high it scores as low did, but takes up to xhigh's time:
+        # low's 30 s would make it look 14 times faster.
+        sol = {"low": (58.0, 0.2), "xhigh": (59.0, 4.0)}
+        seconds = {"GPT Sol (Low)": 30.0, "GPT Sol (Xhigh)": 440.0}
+        _, (picks, _, warnings) = self.run_faster("critical", seconds=seconds, **{"GPT Sol": sol})
+        self.assertEqual((picks[0].level, picks[0].speedup), ("xhigh", None))
+        self.assertEqual(warnings, ["no faster pick: nothing at least 1.5x faster within 6 points of GPT Sol at xhigh"])
+
+    def test_an_effort_above_every_row_aa_ran_has_no_time(self):
+        # AA ran Sol up to high. Critical runs it at xhigh, which takes longer than high by an unknown amount.
+        sol = {"medium": (54.0, 1.0), "high": (58.0, 2.0)}
+        _, (picks, _, warnings) = self.run_faster("critical", **{"GPT Sol": sol})
+        self.assertEqual((picks[0].level, picks[0].score), ("xhigh", 58.0))
+        self.assertEqual(warnings, ["no faster pick: no timing for GPT Sol at xhigh"])
+
+    def test_a_model_aa_ran_at_one_effort_is_timed_by_that_row(self):
+        # Opus has one row, so it runs at the difficulty's own effort with that row's numbers
+        opus = {"xhigh": (60.0, 9.0)}
+        data = {"Claude Opus": opus, "GPT Sol": {"xhigh": (58.0, 4.0)}}
+        (normal, _, _), (picks, _, _) = self.run_faster("critical", **data)
+        self.assertEqual(keys(normal), ["opus"])
+        self.assertEqual((keys(picks), picks[0].level, picks[0].speedup), (["sol"], "xhigh", 2.5))
+
+    def test_excluded_subscriptions_stay_excluded(self):
+        aa_rows = timed([r for name, levels in ALL_F.items() for r in rows(name, **levels)], SECONDS)
+        cands = eligible(CODING, "critical", self.routes, match_aa(self.routes, aa_rows), "t3",
+                         efforts_by_key=match_efforts(self.routes, aa_rows))
+        picks, _, warnings = choose_faster(CODING, "critical", cands, usage(**EVEN), NOW, "t3",
+                                           exclude_subscriptions=("codex",))
+        self.assertEqual((keys(picks), len(warnings)), (["opus"], 1))
+
+    def test_nothing_to_pick_from_is_still_nothing(self):
+        self.assertEqual(choose_faster(CODING, "hard", [], usage(**EVEN), NOW, "t3"), ([], [], []))
+
+    def test_the_normal_choice_is_untouched(self):
+        for difficulty in ("quick", "routine", "hard", "critical"):
+            with_times, _ = self.run_faster(difficulty)
+            aa_rows = [r for name, levels in ALL_F.items() for r in rows(name, **levels)]  # no timing at all
+            cands = eligible(CODING, difficulty, self.routes, match_aa(self.routes, aa_rows), "t3",
+                             efforts_by_key=match_efforts(self.routes, aa_rows))
+            self.assertEqual(choose(CODING, difficulty, cands, usage(**EVEN), NOW, "t3"), with_times, difficulty)
 
 
 if __name__ == "__main__":
