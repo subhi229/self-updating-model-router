@@ -59,7 +59,7 @@ python3 ~/.agents/skills/model-router/pick.py --type TYPE --difficulty LEVEL --e
 
 Ranked picks choose their own effort: each model runs at the cheapest effort that keeps it in the difficulty's score band (quick low or medium, routine and hard medium or high, critical xhigh), never max. Copy the options exactly.
 
-If the saved scores are 7 or more days old, `pick.py` fetches fresh ones first (one stderr line says so). Each pick prints `TYPE/LEVEL → MODEL via PROVIDER (MODEL_ID) options {…} — reason`, then `alternates:` and `warning:` lines.
+If the saved scores are 7 or more days old, `pick.py` fetches fresh ones first (one stderr line says so). Each pick prints `TYPE/LEVEL → MODEL via PROVIDER (MODEL_ID) options {…} — reason`, then `alternates:` and `warning:` lines, and a `new models:` line when there are models to add.
 
 Exit codes:
 - **1** `routes.json is invalid: …` → tell the user the message, say the router has no pick, and use the host's default model.
@@ -73,6 +73,15 @@ Old-data or synthetic-data warning: tell the user, suggest "refresh the router",
 `warning: MODEL is near its usage limit on POOL` (a named pick, such as Fable near its own weekly cap, or a council member): tell the user before delegating, and if they want several in parallel, say each one draws on that limit. Don't switch models yourself.
 
 Any other `warning:` line (`all candidates near limit`, a named model that can't see images or is too small for `--min-context`, a council with fewer than 3 vendors): tell the user, then delegate as picked.
+
+`new models: A, B` (printed only for `--env t3`): Artificial Analysis lists models that `routes.json` lacks. Delegate as picked first. Then add them without being asked and without asking, while the delegate runs:
+
+1. Do the New models part of "Refresh the router" step 3 (`new`, `orchestrator_capabilities`, `map`). With no `orchestrator_capabilities` tool, run `setup_router.py map` with no files, tell the user the names, and stop here.
+2. Ping the routes `python3 ~/.agents/skills/model-router/setup_router.py list --status unchecked --json` prints and record each result, as in Setup step 3. No rows: nothing to ping.
+3. Run "Refresh the router" step 5.
+4. Tell the user in one line which models were added and which no provider offers yet. Nothing else of the refresh runs.
+
+The line stops once `map` has run. It returns after 7 days for models no provider offered, and when Artificial Analysis lists another new model.
 
 ## Act
 
@@ -109,13 +118,13 @@ Run on "set up the model router" or after exit 6. Repeat `python3 ~/.agents/skil
 3. **Ping:** `python3 ~/.agents/skills/model-router/setup_router.py list --status unchecked --json`. Ping every row at its `ping_options`, in parallel batches of about 10 (T3 Code: `delegate_task`; Claude Code: Agent tool as in Act, effort `low`), task: `Connectivity check. Reply with exactly one line: PONG followed by the model name you are running as. Do not use any tools and do not read or write any files.` Wait for completion notifications; don't poll. Record each result: `python3 ~/.agents/skills/model-router/setup_router.py mark PROVIDER MODEL ok`, or `failed --note "ERROR"`. If the host can't start subagents on a provider, mark that provider's routes `ok` only when the user confirms the subscription.
 4. **Scores:** `python3 ~/.agents/skills/model-router/refresh.py` (4 Artificial Analysis requests).
 5. **Usage:** `python3 ~/.agents/skills/model-router/usage.py --refresh`.
-6. Show `check`, the usage table and one sample pick (`pick.py --type coding --difficulty hard --env HOST`). Mention that picks refresh old scores by themselves; offer a weekly "refresh the router" (T3 Code: `schedule_task`; elsewhere a cron job running `update.py`, then `refresh.py` whatever `update.py` returns).
+6. Show `check`, the usage table and one sample pick (`pick.py --type coding --difficulty hard --env HOST`). Mention that picks refresh old scores by themselves and, in T3 Code, add new models as they appear; offer a weekly "refresh the router", which also updates the skill and pings every route again (T3 Code: `schedule_task`; elsewhere a cron job running `update.py`, then `refresh.py` whatever `update.py` returns).
 
 ## Refresh the router
 
 1. `python3 ~/.agents/skills/model-router/update.py` updates the skill from the repository it was cloned from (fast-forward only; the user's own files are never touched). Exit 0 `updated`: read this file again and follow its "Refresh the router" from step 2. Exit 0 `up to date`, 7 (update available, not applied) or 8 (can't check): continue, and put its message in the summary. Exit 7 with a message starting `update stopped partway`: the skill's files may be half-updated, so stop the refresh and report the message.
 2. `python3 ~/.agents/skills/model-router/refresh.py`. Exit 2 (no AA key) or 3 (AA error, or AA data with no scorable models; nothing is written): report it, and continue with the saved scores. Exit 1 (`routes.json is invalid: …`) or 6 (not set up): stop the refresh and report it; after 6, offer Setup.
-3. New models. T3 Code: for each name `python3 ~/.agents/skills/model-router/setup_router.py new` prints, call `orchestrator_capabilities` with `search` set to that name and save the result as JSON in a temporary file. Then always run `setup_router.py map FILE …` with those files, or with no files when `new` printed nothing: it adds the routes providers offer for those models as unchecked (step 4 pings them), records a new Artificial Analysis name for a model you already route, and never changes existing routes. Put its output in the summary. Don't edit `routes.json` by hand for new models. Models it lists as still unmapped need nothing from the user: the scorecard keeps ranking them, and a later refresh adds them once a provider offers them. Other hosts: name the new models in the summary.
+3. New models. T3 Code: for each name `python3 ~/.agents/skills/model-router/setup_router.py new` prints, call `orchestrator_capabilities` with `search` set to that name and save the result as JSON in a temporary file. Then always run `setup_router.py map FILE …` with those files, or with no files when `new` printed nothing: it adds the routes providers offer for those models as unchecked (step 4 pings them), records a new Artificial Analysis name for a model you already route, and never changes existing routes. Put its output in the summary. Don't edit `routes.json` by hand for new models. Models it lists as still unmapped need nothing from the user: the scorecard keeps ranking them, and they are looked up again each week until a provider offers them. Other hosts: name the new models in the summary.
    On any host, run `python3 ~/.agents/skills/model-router/setup_router.py check`. When it notes routes with no `xhigh` value, add the values to `routes.json` yourself: copy the route's `effort_values` and `max_level` from `routes.example.json` when it has the route; otherwise use the model's xhigh option if it offers one, else its high value. Put anything else it lists (other notes, to-do items) in the summary as actions for the user.
 4. Ping every route `python3 ~/.agents/skills/model-router/setup_router.py list --json` prints (every status) as in Setup step 3. Record results with `python3 ~/.agents/skills/model-router/setup_router.py mark`; a `blocked` route stays `blocked` if it fails the same way.
 5. Rerun step 2 with `--input ~/.agents/skills/model-router/data/aa-latest.json` (no AA request) so the scorecard shows the new statuses.

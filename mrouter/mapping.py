@@ -5,7 +5,11 @@ entries: a model AA now lists under its own name gets that AA name, and a model 
 newer version of it takes that version's name, keeping its older AA names (it is scored by the newest)."""
 from __future__ import annotations
 
+import copy
+import json
 import re
+from datetime import date
+from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .aa import AAModel, _run_settings, display_name, exact_name, vendor_of
@@ -13,6 +17,8 @@ from .policy import creator_vendors, match_aa, new_models, rows_by_name, scored_
 from .routes import _SUBSCRIPTIONS, LEVELS, NEVER_VALUES, PIN_OFF, ModelEntry, Route, Routes, forbidden
 
 EFFORT_WORDS = ("effort", "reason", "think", "variant")  # in order of preference
+LOOKED_UP = "new-models.json"  # in data/: each new model `map` found no route for, and the day it looked
+LOOK_AGAIN_DAYS = 7  # a provider may offer the model by then
 Offer = Dict[str, Any]
 
 
@@ -303,3 +309,32 @@ def map_offers(routes: Routes, aa_models: List[AAModel], docs: List[Any], day: s
     if left:
         lines.append("still unmapped: %s (no provider offers %s yet)" % (", ".join(left), "it" if len(left) == 1 else "them"))
     return lines, changed
+
+
+def new_now(routes: Routes, aa_models: List[AAModel]) -> List[AAModel]:
+    """The new models as `map` would see them: after learning AA names, on a copy of `routes`."""
+    probe = copy.deepcopy(routes)
+    learn_aa_names(probe, aa_models)
+    return new_models(probe, aa_models, match_aa(probe, aa_models))
+
+
+def looked_up(routes: Routes, aa_models: List[AAModel], day: str) -> Dict[str, str]:
+    """What `map` records once it has run on `routes`: the models that are still new, each with the day it looked."""
+    return {a.base_name: day for a in new_models(routes, aa_models, match_aa(routes, aa_models))}
+
+
+def to_look_up(looked_up_file: Path, routes: Routes, aa_models: List[AAModel], day: str) -> List[str]:
+    """Names of the new models no `map` run has looked up in the last LOOK_AGAIN_DAYS days."""
+    try:
+        seen = json.loads(looked_up_file.read_text())
+    except (OSError, ValueError):
+        seen = {}
+    names = []
+    for a in new_now(routes, aa_models):
+        try:
+            age = (date.fromisoformat(day) - date.fromisoformat(seen[a.base_name])).days
+        except (KeyError, TypeError, ValueError):  # no record, or not one this code wrote
+            age = LOOK_AGAIN_DAYS + 1
+        if age > LOOK_AGAIN_DAYS:
+            names.append(display_name(a.name))
+    return names

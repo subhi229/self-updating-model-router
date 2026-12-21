@@ -10,13 +10,14 @@ import subprocess
 import sys
 import time
 from dataclasses import asdict
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
 
 from mrouter.aa import parse_models, read_saved  # noqa: E402
+from mrouter.mapping import LOOKED_UP, to_look_up  # noqa: E402
 from mrouter.pace import subscription_pace  # noqa: E402
 from mrouter.policy import (DIFFICULTIES, ENVS, choose, council, council_difficulty, eligible,  # noqa: E402
                             match_aa, match_efforts, named_pick, ok_routes)
@@ -158,6 +159,9 @@ def main():
     alternates = []
     models = parse_models(raw)
     aa_by_key = match_aa(routes, models)
+    # Only T3 Code can ask its providers what they offer, so only its agents are told there are models to add.
+    new = to_look_up(root / "data" / LOOKED_UP, routes, models, date.fromtimestamp(now).isoformat()) \
+        if args.env == "t3" else []
     if args.model:
         try:
             picks = [named_pick(routes, args.model, difficulty, args.env, usage, now, aa_by_key=aa_by_key,
@@ -200,7 +204,7 @@ def main():
             "picks": [asdict(p) for p in picks], "alternates": [asdict(p) for p in alternates],
             "usage": {k: {"status": u.status, "pace": subscription_pace(u, now), "detail": u.detail}
                       for k, u in usage.items()},
-            "aa_fetched": fetched, "warnings": warnings}, indent=1))
+            "aa_fetched": fetched, "warnings": warnings, "new_models": new}, indent=1))
     else:
         for p in picks:
             print(text_line(p, args.type, difficulty))
@@ -208,6 +212,8 @@ def main():
             print("alternates: " + "; ".join("%s via %s" % (p.model_name, p.provider) for p in alternates))
         for w in warnings:
             print("warning: " + w)
+        if new:
+            print("new models: " + ", ".join(new))
     finish(0)
 
 
