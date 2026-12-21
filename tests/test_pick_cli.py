@@ -375,11 +375,31 @@ class PickCliTest(unittest.TestCase):
     def critical(self, *args):
         return self.run_pick("--type", "coding", "--difficulty", "critical", *args)
 
+    def critical_pick_run_at_xhigh(self):
+        """The critical pick's name, with its AA row renamed as run at xhigh, the effort the pick sends. The
+        sample's row was run at max, and a time measured there says nothing of xhigh."""
+        base = json.loads(self.critical("--json").stdout)["picks"][0]["model_name"]
+
+        def change(it):
+            if it["name"].startswith(base):
+                it["name"] = base + " (xhigh)"
+        self.edit_rows(change)
+        return base
+
     def slow_normal_pick(self):
         """The critical pick takes 3000 s a task and every other model 300 s. Returns its name."""
-        base = json.loads(self.critical("--json").stdout)["picks"][0]["model_name"]
+        base = self.critical_pick_run_at_xhigh()
         self.add_timing(lambda name: 3000.0 if name.startswith(base) else 300.0)
         return base
+
+    def test_faster_does_not_use_a_time_measured_at_another_effort(self):
+        # the sample's row for the critical pick was run at max, and the pick runs at xhigh
+        normal = self.critical()
+        base = json.loads(self.critical("--json").stdout)["picks"][0]["model_name"]
+        self.add_timing(lambda name: 3000.0 if name.startswith(base) else 300.0)
+        r = self.critical("--faster")
+        self.assertEqual(r.stdout.splitlines()[:2], normal.stdout.splitlines()[:2])
+        self.assertIn("warning: no faster pick: no timing for %s at xhigh\n" % base, r.stdout)
 
     def test_faster_without_timing_keeps_the_pick_and_warns(self):
         normal = self.run_pick("--type", "coding", "--difficulty", "hard")
@@ -412,7 +432,7 @@ class PickCliTest(unittest.TestCase):
         self.assertTrue(lines[1].startswith("alternates: "), lines[1])
 
     def test_faster_with_estimated_times_says_so(self):
-        base = json.loads(self.critical("--json").stdout)["picks"][0]["model_name"]
+        base = self.critical_pick_run_at_xhigh()
 
         def change(it):  # the free data: an output speed and no time per task
             it["performance_v3"] = {"mean_output_tokens_per_second": 1.0 if it["name"].startswith(base) else 1000.0}

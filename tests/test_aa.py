@@ -221,7 +221,9 @@ class TimingTest(unittest.TestCase):
         self.assertIsNone(m.task_seconds)
 
     def test_no_estimate_from_a_zero_or_missing_speed_or_price(self):
-        for kw in ({"speed": 0}, {"speed": None}, {"out_price": 0}, {"out_price": None}):
+        # each case lacks one thing only: the others have what an estimate needs
+        for kw in ({"speed": 0}, {"speed": None}, {"out_price": 0, "speed": 50.0}, {"out_price": None, "speed": 50.0},
+                   {"out_price": -1.0, "speed": 50.0}, {"speed": -5.0}):
             self.assertIsNone(parsed(item("A", cost=1.0, **kw))["A"].task_seconds, kw)
 
     def test_estimates_are_not_mixed_with_exact_times(self):
