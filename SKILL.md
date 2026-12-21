@@ -129,7 +129,7 @@ Run on "set up the model router" or after exit 6. Repeat `python3 ~/.agents/skil
    On any host, run `python3 ~/.agents/skills/model-router/setup_router.py check`. When it notes routes with no `xhigh` value, add the values to `routes.json` yourself: copy the route's `effort_values` and `max_level` from `routes.example.json` when it has the route; otherwise use the model's xhigh option if it offers one, else its high value. Put anything else it lists (other notes, to-do items) in the summary as actions for the user.
 4. Ping every route `python3 ~/.agents/skills/model-router/setup_router.py list --json` prints (every status) as in Setup step 3. Record results with `python3 ~/.agents/skills/model-router/setup_router.py mark`; a `blocked` route stays `blocked` if it fails the same way.
 5. Rerun step 2 with `--input ~/.agents/skills/model-router/data/aa-latest.json` (no AA request) so the scorecard shows the new statuses.
-6. Run `python3 ~/.agents/skills/model-router/usage.py --refresh`, then summarise: the update result (step 1), pick changes (`changelog.md`), models added or still unmapped (step 3), failing routes, the usage table, actions for the user.
+6. Run `python3 ~/.agents/skills/model-router/usage.py --refresh`, then summarise: the update result (step 1), pick changes (every `changelog.md` entry dated in the last 7 days, each with its date: picks fetch scores daily, so a change is logged on the day it happens, and a day without one has no entry), models added or still unmapped (step 3), failing routes, the usage table, actions for the user.
 
 ## Rules
 
