@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from mrouter import login_usage
 from mrouter import usage_sources as us
@@ -312,6 +313,18 @@ class CacheTest(unittest.TestCase):
             us.cached_usage(p, 1000.0, reader=reader, only={"codex"})
             u = us.cached_usage(p, 1010.0, reader=None, only={"codex"})["codex"]  # must come from the cache
         self.assertEqual((u.observed_at, u.estimated), (500.0, True))
+
+
+    def test_a_failed_save_keeps_the_last_cache(self):
+        """Parallel picks read the cache while another saves it, so it is replaced whole or not at all."""
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "usage.json"
+            us.cached_usage(p, 1000.0, reader=lambda now: {"codex": ok("codex")(now)})
+            before = p.read_text()
+            with mock.patch("os.replace", side_effect=OSError("disk full")):
+                us.cached_usage(p, 1001.0, refresh=True, reader=lambda now: {"codex": ok("codex")(now)})
+            self.assertEqual(p.read_text(), before)
+            self.assertEqual([f.name for f in Path(d).iterdir()], ["usage.json"])
 
 
 class FailedReadTest(unittest.TestCase):

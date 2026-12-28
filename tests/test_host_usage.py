@@ -199,6 +199,22 @@ class CurrentUsageTest(HostCase):
         self.save(codex=reading(age=7200))  # a host that is idle needs no word
         self.assertEqual(self.current()["codex"].detail, "")
 
+    def test_with_no_usable_reading_a_limit_seen_by_either_counts(self):
+        full = [Window("weekly", 0.95, WEEK * 60, NOW + 86400)]
+
+        def failed(need):  # the router saw the plan nearly used up; now its reads fail
+            return dict(self.own(need), claude=SubscriptionUsage("claude", "unknown", full, "HTTP 500", NOW,
+                                                                 scoped={"fable": full}))
+        for why, host in (("stale", reading(window(0.5), window(0.5, model="fable"), age=7200)),
+                          ("refused", reading(confidence="high"))):
+            with self.subTest(why):
+                self.save(claude=host)
+                u = hu.current_usage(self.data, load_routes(ROUTES_JSON), NOW, own=failed)[0]["claude"]
+                self.assertEqual(u.status, "unknown")
+                self.assertIn("host reading", u.detail)
+                self.assertTrue(near_limit(u, NOW))
+                self.assertIn(full[0], u.scoped["fable"])
+
     def test_a_pool_nothing_routes_to_is_left_out(self):
         self.save(copilot=reading())
         self.assertNotIn("copilot", self.current())

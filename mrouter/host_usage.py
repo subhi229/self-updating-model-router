@@ -129,12 +129,14 @@ def read_host(folder: Path, now: float,
 
 def _choose(host: SubscriptionUsage, own: Optional[SubscriptionUsage]) -> SubscriptionUsage:
     """The host's reading, unless it can't be used and the router has its own. A refused reading (it has no windows)
-    is named either way, so its writer can mend it. With no usable reading: the last windows seen."""
+    is named either way, so its writer can mend it. With no usable reading, what either last saw: a plan that one of
+    them saw near its limit counts as near it."""
     if own is None or host.status == "ok":
         return host
     if own.status == "ok":
         return own if host.windows else replace(own, detail=host.detail)
-    return host if host.windows else replace(own, detail=host.detail)
+    scoped = {k: own.scoped.get(k, []) + host.scoped.get(k, []) for k in {**own.scoped, **host.scoped}}
+    return replace(host, windows=own.windows + host.windows, scoped=scoped)
 
 
 def current_usage(data: Path, routes: Routes, now: float, refresh: bool = False,

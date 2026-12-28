@@ -56,7 +56,7 @@ A program that already knows how much of a plan is left can tell the router, whi
 
 | Field | Meaning |
 |---|---|
-| `pools` | One entry per pool: `claude`, `codex`, `cursor`, `opencode-go`, `antigravity-gemini`, `antigravity-claude-gpt`, or a `pool` your `routes.json` names |
+| `pools` | One entry per pool: `claude`, `codex`, `cursor`, `opencode-go`, `antigravity-gemini`, `antigravity-claude-gpt`, or a `pool` your `routes.json` names. Any other name is ignored |
 | `observed_at` | When the provider gave these figures, not when the file was written. ISO time (UTC if it names no zone) or epoch seconds |
 | `confidence` | `exact`: the provider's own figures. `estimated`: worked out by the host, from token counts for example. Counts as `estimated` when left out |
 | `windows` | Every limit on the plan. At least one must cover the whole plan (no `model`) |
@@ -72,7 +72,7 @@ A program that already knows how much of a plan is left can tell the router, whi
 
 ### Claude Code's status line
 
-Claude Code gives its status line command the plan's 5-hour and weekly limits. `claude_statusline.py` saves them as a reading for the router and shows them, as in `Opus 5.5  5h 24%  weekly 41%`. Add it to `~/.claude/settings.json`:
+Claude Code gives its status line command the plan's limits: 5-hour, weekly, or both. `claude_statusline.py` saves them as a reading for the router and shows how much is used, as in `Opus 5.5  5h 24%  weekly 41%`. Add it to `~/.claude/settings.json`:
 
 ```json
 {

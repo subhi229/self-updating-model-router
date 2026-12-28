@@ -13,6 +13,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from .files import write_atomic
 from .pace import SubscriptionUsage, Window
 from .routes import ANTIGRAVITY_POOLS, LOGIN_SUBSCRIPTIONS
 
@@ -224,8 +225,8 @@ def _save_cache(cache_path: Path, read_at: float, usage: Dict[str, SubscriptionU
         return d
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        cache_path.write_text(json.dumps({"read_at": read_at, "key": key,
-                                          "usage": {k: plain(v) for k, v in usage.items()}}, indent=1))
+        write_atomic(cache_path, json.dumps({"read_at": read_at, "key": key,
+                                             "usage": {k: plain(v) for k, v in usage.items()}}, indent=1))
     except OSError:
         pass
 
