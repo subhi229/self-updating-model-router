@@ -5,6 +5,9 @@
   setup_router.py init [--providers P ...]    create routes.json from routes.example.json
   setup_router.py list [--status S] [--json]  routes with their lowest-effort options, for pinging
   setup_router.py mark PROVIDER MODEL STATUS [--note TEXT]   record a ping result
+  setup_router.py usage [--allow S ...] [--deny S ...] [--unknown neutral|skip]
+                                              which saved logins the router may open to read usage (none until
+                                              allowed), and what a pick does when usage is unknown
   setup_router.py new                         models Artificial Analysis has that routes.json lacks, one per line
   setup_router.py map [FILE ...]              add the routes T3 Code offers for them (FILE: orchestrator_capabilities
                                               results as JSON); never changes existing routes. With no FILE it only
@@ -28,12 +31,16 @@ sys.path.insert(0, str(ROOT))
 from mrouter.aa import display_name, find_api_key, parse_models, read_saved  # noqa: E402
 from mrouter.files import locked, write_atomic  # noqa: E402
 from mrouter.mapping import LOOKED_UP, looked_up, map_offers, new_now  # noqa: E402
-from mrouter.routes import (STATUSES, RoutesError, effort_value, load_or_exit, load_routes, never_route,  # noqa: E402
-                            options_for, save_routes)
+from mrouter.routes import (LOGIN_SUBSCRIPTIONS, STATUSES, UNKNOWN_USAGE, RoutesError, effort_value,  # noqa: E402
+                            load_or_exit, load_routes, never_route, options_for, routed_subscriptions, save_routes)
 from mrouter.usage_sources import POOLS  # noqa: E402
 
 PROVIDERS = ("claudeAgent", "codex", "cursor", "opencode", "antigravity")
 READY_DAYS = 14
+# What reading a subscription's usage opens, and where that login is sent (mrouter/login_usage.py).
+LOGIN_USE = {"claude": ("Claude Code's saved login", "api.anthropic.com"),
+             "opencode-go": ("your OpenCode Go key", "opencode.ai"),
+             "antigravity": ("T3 Code's Antigravity sign-in", "googleapis.com")}
 
 
 def cmd_init(root: Path, providers, force: bool) -> int:
@@ -109,6 +116,31 @@ def cmd_mark(root: Path, provider: str, model: str, status: str, note: str, day:
     return 0
 
 
+def cmd_usage(root: Path, allow, deny, unknown) -> int:
+    path = _path(root)
+    if allow or deny or unknown:
+        with _changing(root):
+            routes = load_or_exit(path)
+            if allow or deny:
+                routes.usage["logins"] = [s for s in LOGIN_SUBSCRIPTIONS
+                                          if s in allow or (s in routes.logins and s not in deny)]
+            if unknown:
+                routes.usage["unknown"] = unknown
+            save_routes(routes, path)
+    routes = load_or_exit(path)
+    print("Saved logins the router may open to read how much of a plan is left:")
+    for s in LOGIN_SUBSCRIPTIONS:
+        print("  %-11s  %-7s  %s, sent to %s" % ((s, "allowed" if s in routes.logins else "off") + LOGIN_USE[s]))
+    print("Change it: setup_router.py usage --allow NAME ... or --deny NAME ...\n"
+          "Codex needs no login: its usage is in its logs on this computer.\n"
+          "Another program can supply any plan's usage instead: docs/usage-sources.md, Readings from the host.")
+    print("When usage is unknown: %s" % (
+        "skip (picks leave that subscription out; --unknown neutral counts it as evenly paced)"
+        if routes.skips_unknown_usage else
+        "neutral (counted as evenly paced, with a warning; --unknown skip leaves that subscription out)"))
+    return 0
+
+
 def _aa_models(root: Path):
     raw = read_saved(root / "data" / "aa-latest.json")
     if raw is None:
@@ -176,6 +208,11 @@ def cmd_check(root: Path, as_json: bool) -> int:
         if no_xhigh:
             notes.append("%d routes have no xhigh effort value, so they send their high value at xhigh: refresh "
                          "the router to add them (README, Updating)" % no_xhigh)
+        report["usage"] = {"logins": list(catalog.logins), "unknown": catalog.usage.get("unknown", UNKNOWN_USAGE[0])}
+        needed = [s for s in LOGIN_SUBSCRIPTIONS if s in routed_subscriptions(catalog)]
+        if needed and "logins" not in catalog.usage:
+            notes.append("usage of %s is unknown: reading it opens your saved login. Allow or deny it: "
+                         "setup_router.py usage" % ", ".join(needed))
         pools = list(POOLS) + sorted({r.pool for m in catalog.models for r in m.routes if r.pool} - set(POOLS))
         for name in catalog.pools:
             if name not in pools:  # a misspelt pool's settings would do nothing
@@ -207,6 +244,8 @@ def cmd_check(root: Path, as_json: bool) -> int:
         print("routes.json: %s" % (routes if isinstance(routes, str)
                                    else ", ".join("%d %s" % (n, s) for s, n in sorted(routes.items()))))
         print("scores fetched: %s" % report["scores_fetched"])
+        if "usage" in report:
+            print("saved logins opened to read usage: %s" % (", ".join(report["usage"]["logins"]) or "none"))
         print("ready" if not todo else "to do:\n" + "\n".join("- " + t for t in todo))
         for n in notes:
             print("note: " + n)
@@ -231,6 +270,10 @@ def main() -> int:
     p.add_argument("status", choices=STATUSES)
     p.add_argument("--note", default="")
     p.add_argument("--day", default=date.today().isoformat())
+    p = usage = sub.add_parser("usage")
+    p.add_argument("--allow", nargs="+", choices=LOGIN_SUBSCRIPTIONS, default=[])
+    p.add_argument("--deny", nargs="+", choices=LOGIN_SUBSCRIPTIONS, default=[])
+    p.add_argument("--unknown", choices=UNKNOWN_USAGE)
     sub.add_parser("new")
     p = sub.add_parser("map")
     p.add_argument("files", nargs="*", type=Path)
@@ -242,6 +285,11 @@ def main() -> int:
         return cmd_init(a.root, a.providers, a.force)
     if a.cmd == "list":
         return cmd_list(a.root, a.status, a.json)
+    if a.cmd == "usage":
+        both = sorted(set(a.allow) & set(a.deny))
+        if both:
+            usage.error("%s can't be both allowed and denied" % ", ".join(both))
+        return cmd_usage(a.root, a.allow, a.deny, a.unknown)
     if a.cmd == "new":
         return cmd_new(a.root)
     if a.cmd == "map":

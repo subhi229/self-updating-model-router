@@ -110,8 +110,9 @@ class SetupCliTest(unittest.TestCase):
         out = json.loads(self.run_setup("check", "--json").stdout)
         self.assertFalse([t for t in out["todo"] if "xhigh" in t])  # the catalog still works: a note, not a to-do
         n = sum(1 for m in data["models"] for rt in m["routes"] if rt["effort_option"])
-        self.assertEqual(out["notes"], ["%d routes have no xhigh effort value, so they send their high value at "
-                                        "xhigh: refresh the router to add them (README, Updating)" % n])
+        self.assertEqual([x for x in out["notes"] if "xhigh" in x],
+                         ["%d routes have no xhigh effort value, so they send their high value at xhigh: refresh the "
+                          "router to add them (README, Updating)" % n])
 
     def test_check_notes_pool_settings_that_match_no_pool(self):
         self.run_setup("init", "--providers", "claudeAgent", "codex")
@@ -125,6 +126,58 @@ class SetupCliTest(unittest.TestCase):
         self.assertEqual(out["notes"], ["routes.json pools: no pool named antigravity-claude (pools: claude, codex, "
                                         "cursor, opencode-go, antigravity-gemini, antigravity-claude-gpt, "
                                         "codex-personal)"])
+
+    def usage_rows(self, *args):
+        """`setup_router.py usage`: {subscription: its row}."""
+        r = self.run_setup("usage", *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = {x.split()[0]: x for x in r.stdout.splitlines() if x.startswith("  ")}
+        self.assertEqual(list(rows), ["claude", "opencode-go", "antigravity"])
+        return rows
+
+    def test_usage_says_what_each_login_is_and_where_it_goes(self):
+        self.run_setup("init")
+        before = self.routes()
+        rows = self.usage_rows()
+        for name, host in (("claude", "api.anthropic.com"), ("opencode-go", "opencode.ai"),
+                           ("antigravity", "googleapis.com")):
+            self.assertIn(" off ", rows[name])
+            self.assertIn(host, rows[name])
+        self.assertEqual(self.routes(), before)  # looking changes nothing
+
+    def test_usage_allows_and_denies_logins(self):
+        self.run_setup("init")
+        rows = self.usage_rows("--allow", "antigravity", "claude")
+        self.assertEqual([n for n, x in rows.items() if " allowed " in x], ["claude", "antigravity"])
+        self.assertEqual(self.routes()["usage"], {"logins": ["claude", "antigravity"]})
+        self.usage_rows("--deny", "claude", "--unknown", "skip")
+        self.assertEqual(self.routes()["usage"], {"logins": ["antigravity"], "unknown": "skip"})
+        self.usage_rows("--deny", "antigravity")
+        self.assertEqual(self.routes()["usage"], {"logins": [], "unknown": "skip"})  # settled: none
+
+    def test_usage_refuses_what_it_does_not_know(self):
+        self.assertEqual(self.run_setup("usage").returncode, 6)  # not set up
+        self.run_setup("init")
+        for args in (("--allow", "cursor"), ("--unknown", "ignore"), ("--allow", "claude", "--deny", "claude")):
+            r = self.run_setup("usage", *args)
+            self.assertEqual(r.returncode, 2, args)
+            self.assertNotIn("usage", self.routes())
+
+    def test_check_asks_about_logins_until_the_user_has_decided(self):
+        self.run_setup("init")
+        for provider, model in (("claudeAgent", "claude-opus-5-5"), ("codex", "gpt-6.2-astra")):
+            self.run_setup("mark", provider, model, "ok")
+        out = json.loads(self.run_setup("check", "--json").stdout)
+        self.assertEqual(out["usage"], {"logins": [], "unknown": "neutral"})
+        [note] = [n for n in out["notes"] if "saved login" in n]
+        self.assertIn("claude", note)
+        self.assertNotIn("antigravity", note)  # no working route draws on it
+        for choice, logins, said in (("--deny", [], "none"), ("--allow", ["claude"], "claude")):
+            self.run_setup("usage", choice, "claude")
+            out = json.loads(self.run_setup("check", "--json").stdout)
+            self.assertEqual(out["usage"]["logins"], logins)
+            self.assertFalse([n for n in out["notes"] if "saved login" in n], choice)
+            self.assertIn("saved logins opened to read usage: %s\n" % said, self.run_setup("check").stdout)
 
     def test_check_with_key_file(self):
         key = self.root / "config" / "model-router" / "aa-api-key"
