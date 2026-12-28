@@ -63,7 +63,8 @@ Ranked picks choose their own effort: each model runs at the cheapest effort tha
 If the saved scores are a day or more old, `pick.py` fetches fresh ones first (one stderr line says so). Each pick prints `TYPE/LEVEL → MODEL via PROVIDER (MODEL_ID) options {…} — reason`, then `alternates:` and `warning:` lines, and a `new models:` line when there are models to add.
 
 Exit codes:
-- **1** `routes.json is invalid: …` → tell the user the message, say the router has no pick, and use the host's default model.
+- **1** `routes.json is invalid: …` → tell the user the message and say the router has no pick. If `routes.json` contains `"unknown": "skip"`, report the task blocked; otherwise use the host's default model.
+- **2** wrong arguments → correct the command and run it again.
 - **3** `named model unavailable: …` → tell the user, stop, never substitute. `named model ambiguous: Q matches A, B, …` (only for names with no AA scores; a family name like `Gemini`, `Opus` or `Astra` already resolves to that family's highest-scoring model) → ask the user which one, listing the matches. Never switch model family.
 - **4** no AA data → Fallback.
 - **5** no eligible candidates → Fallback, unless `--vision`, `--min-context` or `--exclude-subscription` was used: then tell the user no model meets those filters and report the task blocked. A rerun from On failure step 3 follows that step instead.
@@ -109,7 +110,9 @@ Always tell the user about any spillover.
 
 ## Fallback
 
-If `pick.py` fails, except exit 1, exit 3, exit 6, exit 7 and exit 5 with filter flags: use the matching `## Picks` row of `scorecard.md` (Plain Claude Code column on Claude Code, T3 column on other hosts), but only when `python3 ~/.agents/skills/model-router/setup_router.py list --status ok` prints that row's route (it leaves out failed, blocked and never-route ones) and this host can start its provider. Take the route's `model`, its effort option at the row's effort, and its `fixed_options` from `routes.json`. Say "usage not checked" and what `pick.py` printed. After exit 4, suggest "refresh the router".
+If `routes.json` contains `"unknown": "skip"`, there is no fallback: the user wants no work on a plan nobody checked. Tell them what `pick.py` printed and report the task blocked.
+
+Otherwise, if `pick.py` fails, except exit 1, exit 2, exit 3, exit 6, exit 7 and exit 5 with filter flags: use the matching `## Picks` row of `scorecard.md` (Plain Claude Code column on Claude Code, T3 column on other hosts), but only when `python3 ~/.agents/skills/model-router/setup_router.py list --status ok` prints that row's route (it leaves out failed, blocked and never-route ones) and this host can start its provider. Take the route's `model`, its effort option at the row's effort, and its `fixed_options` from `routes.json`. Say "usage not checked" and what `pick.py` printed. After exit 4, suggest "refresh the router".
 
 With no usable row (no scorecard, a `—` cell, a route `list` doesn't print): say the router has no pick, and use the host's default model.
 
