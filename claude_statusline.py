@@ -21,6 +21,17 @@ from mrouter.host_usage import FOLDER, VERSION  # noqa: E402
 LIMITS = (("five_hour", "5h", 300), ("seven_day", "weekly", 10080))
 
 
+def plan_limits(session):
+    """(name, minutes, percent used, reset time) of each limit the session gives both figures for."""
+    given = session.get("rate_limits")
+    for field, name, minutes in LIMITS:
+        limit = given.get(field) if isinstance(given, dict) else None
+        if isinstance(limit, dict):
+            used, resets = limit.get("used_percentage"), limit.get("resets_at")
+            if isinstance(used, (int, float)) and isinstance(resets, (int, float)):
+                yield name, minutes, used, resets
+
+
 def replied_at(session, now):
     """When Claude last replied, which is how current the limits are: the line is also redrawn while a session sits
     idle, with the old limits. The session's transcript last changed about then."""
@@ -49,17 +60,16 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", type=Path, default=ROOT)
     root = ap.parse_args().root
-    session = json.load(sys.stdin)
-    text, windows = [str((session.get("model") or {}).get("display_name") or "Claude")], []
-    for field, name, minutes in LIMITS:
-        limit = (session.get("rate_limits") or {}).get(field)
-        if limit:
-            text.append("%s %.0f%%" % (name, limit["used_percentage"]))
-            windows.append({"remaining": max(0.0, 1 - limit["used_percentage"] / 100), "window_minutes": minutes,
-                            "resets_at": limit["resets_at"]})
-    if windows:
-        save(root / "data" / FOLDER / "claude-code.json", replied_at(session, time.time()), windows)
-    print("  ".join(text))
+    session, now = json.load(sys.stdin), time.time()
+    limits = list(plan_limits(session))
+    if limits:
+        # Never newer than the first reset among them: after it, Claude Code would have had new figures.
+        observed_at = min([replied_at(session, now)] + [resets for _, _, _, resets in limits])
+        save(root / "data" / FOLDER / "claude-code.json", observed_at, [
+            {"remaining": max(0.0, 1 - used / 100), "window_minutes": minutes, "resets_at": resets}
+            for _, minutes, used, resets in limits])
+    print("  ".join([str((session.get("model") or {}).get("display_name") or "Claude")]
+                    + ["%s %.0f%%" % (name, used) for name, _, used, resets in limits if resets > now]))
 
 
 if __name__ == "__main__":

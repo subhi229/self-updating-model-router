@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 
 from mrouter.host_usage import FOLDER, read_host
+from mrouter.pace import near_limit
 
 MR = Path(__file__).resolve().parent.parent
 
@@ -60,6 +61,28 @@ class ClaudeStatusLineTest(unittest.TestCase):
         self.assertAlmostEqual(self.reading().windows[1].used_fraction, 0.6)
         self.run_line("active", rate_limits=self.limits(seven_day=61), idle_s=-1)  # its next reply does
         self.assertAlmostEqual(self.reading().windows[1].used_fraction, 0.61)
+
+    def test_a_limit_that_has_reset_since_does_not_cost_the_reading_the_others(self):
+        """A session left past its 5-hour reset still passes that window on. The figures are no newer than the
+        reset, whatever has touched the transcript since."""
+        limits = self.limits(seven_day=96)
+        limits["five_hour"]["resets_at"] = int(self.now) - 600
+        self.assertEqual(self.run_line(rate_limits=limits), "Opus 5.5  weekly 96%\n")
+        u = self.reading()
+        self.assertEqual((u.status, u.read_at), ("ok", int(self.now) - 600), u.detail)
+        self.assertTrue(near_limit(u, self.now))  # by the weekly limit
+        limits["five_hour"]["resets_at"] = int(self.now) - 7200
+        self.run_line(rate_limits=limits)
+        self.assertAlmostEqual(self.reading().read_at, int(self.now) - 600)  # the newer reading stays
+
+    def test_a_limit_with_parts_missing_is_left_out(self):
+        weekly = self.limits()["seven_day"]
+        for odd in ({"used_percentage": None, "resets_at": None}, {"used_percentage": 0}, {}, None, "soon", 5,
+                    {"used_percentage": "12", "resets_at": 1}):
+            with self.subTest(odd):
+                self.assertIn("weekly 41%", self.run_line(rate_limits={"five_hour": odd, "seven_day": weekly}))
+                self.assertEqual([w.name for w in self.reading().windows], ["weekly"])
+        self.assertEqual(self.run_line(rate_limits="none", model=None), "Claude\n")
 
     def test_a_session_without_limits_saves_nothing(self):
         """Before a session's first reply, and with an API key instead of a plan."""
