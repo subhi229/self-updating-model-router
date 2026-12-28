@@ -48,7 +48,15 @@ def cmd_init(root: Path, providers, force: bool) -> int:
     if dest.exists() and not force:
         print("routes.json already exists; pass --force to replace it", file=sys.stderr)
         return 1
-    data = json.loads((root / "routes.example.json").read_text())
+    data, kept = json.loads((root / "routes.example.json").read_text()), []
+    try:
+        old = load_routes(dest) if dest.exists() else None
+    except RoutesError:
+        old = None  # a broken catalog is replaced whole
+    for name in ("usage", "pools"):  # the user's own settings, which no new list of models should change
+        if old and getattr(old, name):
+            data[name] = getattr(old, name)
+            kept.append(name)
     if providers:
         keep = set(providers)
         for m in data["models"]:
@@ -59,6 +67,8 @@ def cmd_init(root: Path, providers, force: bool) -> int:
     n = sum(len(m["routes"]) for m in data["models"])
     print("wrote routes.json: %d models, %d routes, all unchecked. Next: ping them and mark the results."
           % (len(data["models"]), n))
+    if kept:
+        print("kept your %s settings" % " and ".join(kept))
     return 0
 
 
@@ -247,6 +257,8 @@ def cmd_check(root: Path, as_json: bool) -> int:
         print("scores fetched: %s" % report["scores_fetched"])
         if "usage" in report:
             print("saved logins opened to read usage: %s" % (", ".join(report["usage"]["logins"]) or "none"))
+            if catalog.skips_unknown_usage:
+                print("plans whose usage isn't known: left out of picks")
         print("ready" if not todo else "to do:\n" + "\n".join("- " + t for t in todo))
         for n in notes:
             print("note: " + n)

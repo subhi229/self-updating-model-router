@@ -254,6 +254,28 @@ class SetupCliTest(unittest.TestCase):
         self.assertEqual(r.returncode, 1, r.stderr)
         self.assertTrue(r.stderr.startswith("routes.json is invalid: not valid JSON"), r.stderr)
 
+    def test_init_force_keeps_the_users_settings(self):
+        """It is how new models arrive outside T3 Code. Which logins are allowed isn't its to change."""
+        self.run_setup("init", "--providers", "claudeAgent")
+        self.run_setup("usage", "--allow", "claude", "--unknown", "skip")
+        data = dict(self.routes(), pools={"claude": {"near_limit": 0.8}})
+        (self.root / "routes.json").write_text(json.dumps(data))
+        r = self.run_setup("init", "--force", "--providers", "codex")
+        self.assertIn("kept your usage and pools settings", r.stdout)
+        new = self.routes()
+        self.assertEqual((new["usage"], new["pools"]), (data["usage"], data["pools"]))
+        self.assertEqual({x["provider"] for m in new["models"] for x in m["routes"]}, {"codex"})
+        (self.root / "routes.json").write_text(json.dumps(dict(data, usage={"logins": ["cursor"]})))
+        self.assertEqual(self.run_setup("init", "--force").returncode, 0)  # the way out of a broken catalog
+        self.assertNotIn("usage", self.routes())
+
+    def test_check_says_when_plans_are_left_out(self):
+        self.run_setup("init")
+        said = "plans whose usage isn't known: left out of picks"
+        self.assertNotIn(said, self.run_setup("check").stdout)
+        self.run_setup("usage", "--unknown", "skip")
+        self.assertIn(said, self.run_setup("check").stdout)
+
     def test_init_force_that_fails_keeps_the_old_catalog(self):
         self.run_setup("init", "--providers", "codex")
         before = (self.root / "routes.json").read_text()
