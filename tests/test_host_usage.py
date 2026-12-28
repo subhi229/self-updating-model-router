@@ -2,12 +2,13 @@ import json
 import re
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest import mock
 
 import usage
 from mrouter import host_usage as hu
-from mrouter.pace import SubscriptionUsage, Window, about, near_limit, subscription_pace
+from mrouter.pace import SubscriptionUsage, Window, about, doubt, near_limit, subscription_pace
 from mrouter.routes import load_routes
 from mrouter.usage_sources import LOGIN_OFF, POOLS_OF, _parse_iso
 
@@ -38,7 +39,8 @@ class HostCase(unittest.TestCase):
     def read(self, pool="claude", ages=None):
         got, problems = hu.read_host(self.data / hu.FOLDER, NOW, ages)
         self.assertEqual(problems, [])
-        return got[pool]
+        [u] = got[pool]
+        return u
 
 
 class ReadHostTest(HostCase):
@@ -126,18 +128,12 @@ class ReadHostTest(HostCase):
         ages = {"claude": 3600, "codex": 60}
         self.assertEqual((self.read(ages=ages).status, self.read("codex", ages).status), ("ok", "unknown"))
 
-    def test_the_newest_usable_reading_wins_across_files(self):
-        self.save("a.json", claude=reading(window(0.5), age=300))
-        self.save("b.json", claude=reading(window(0.4), age=30))
-        self.save("c.json", claude=reading(window(remaining=7), age=1))
-        self.assertAlmostEqual(self.read().windows[0].used_fraction, 0.6)
-
-    def test_an_exact_reading_beats_a_newer_estimate(self):
-        self.save("a.json", claude=reading(window(0.5), age=300))
-        self.save("b.json", claude=reading(window(0.4), age=30, confidence="estimated"))
-        self.assertEqual((self.read().estimated, round(self.read().windows[0].used_fraction, 6)), (False, 0.5))
-        self.save("a.json", claude=reading(window(0.5), age=3600))  # but not once it is stale
-        self.assertEqual((self.read().status, self.read().estimated), ("ok", True))
+    def test_every_files_reading_is_given(self):
+        self.save("a.json", claude=reading(window(0.5)))
+        self.save("b.json", claude=reading(window(0.4)), codex=reading(confidence="high"))
+        got, _ = hu.read_host(self.data / hu.FOLDER, NOW)
+        self.assertEqual({pool: [u.status for u in us] for pool, us in got.items()},
+                         {"claude": ["ok", "ok"], "codex": ["unknown"]})
 
     def test_a_file_that_cannot_be_used_is_named_and_hides_no_other(self):
         self.save("good.json", claude=reading())
@@ -149,7 +145,7 @@ class ReadHostTest(HostCase):
         (folder / "host.json.tmp").write_text("{")  # a write in progress
         (folder / ".hidden.json").write_text("{")
         got, problems = hu.read_host(folder, NOW)
-        self.assertEqual(got["claude"].status, "ok")
+        self.assertEqual([u.status for u in got["claude"]], ["ok"])
         self.assertEqual(problems, [
             "data/host-usage/bytes.json can't be used: not valid JSON",
             "data/host-usage/deep.json can't be used: not valid JSON",
@@ -162,15 +158,16 @@ class ReadHostTest(HostCase):
         (self.data / hu.FOLDER / "host.json").write_text(example)
         observed = _parse_iso(json.loads(example)["pools"]["claude"]["observed_at"])
         got, problems = hu.read_host(self.data / hu.FOLDER, observed + 60)
-        self.assertEqual((got["claude"].status, got["claude"].estimated, problems), ("ok", False, []))
-        self.assertEqual(set(got["claude"].scoped), {"fable"})
+        [claude] = got["claude"]
+        self.assertEqual((claude.status, claude.estimated, problems), ("ok", False, []))
+        self.assertEqual(set(claude.scoped), {"fable"})
 
     def test_no_folder(self):
         self.assertEqual(hu.read_host(self.data / "missing", NOW), ({}, []))
 
 
 class CurrentUsageTest(HostCase):
-    """The host's reading first; the router's own reader only for what the host leaves out."""
+    """The host's readings and the router's own, as one picture of each plan."""
 
     def setUp(self):
         super().setUp()
@@ -223,7 +220,7 @@ class CurrentUsageTest(HostCase):
         """Codex's own figure stands for days: a stale host reading can still be the newer of the two."""
         got, used = self.both({"weekly": 0.2}, {"weekly": 0.95}, own_age=2 * 86400, age=1200)
         self.assertEqual((got.status, used, near_limit(got, NOW)), ("ok", {"weekly": 0.95}, True))
-        self.assertEqual(about(got, NOW), "")  # the figure isn't 2 days old
+        self.assertEqual(about(got, NOW), "host reading")  # the figure isn't 2 days old
 
     def test_a_limit_that_has_reset_is_not_carried_over(self):
         self.save(codex=reading(window(0.9, 300, 3600)))
@@ -238,11 +235,97 @@ class CurrentUsageTest(HostCase):
         got, used = self.both({"weekly": 0.2}, {"weekly": 0.3}, own_age=600, scoped={"fable": cap})
         self.assertEqual((used, got.scoped), ({"weekly": 0.3}, {"fable": cap}))
 
+    def merged(self, *host, own=None, pool="codex"):
+        """The usage of `pool` from one host file for each reading in `host`, and the router's `own`."""
+        for i, raw in enumerate(host):
+            self.save("%d.json" % i, **{pool: raw})
+        own = own or SubscriptionUsage(pool, "unknown", [], LOGIN_OFF, NOW)
+        u = hu.current_usage(self.data, load_routes(ROUTES_JSON), NOW, own=lambda names: {pool: own})[0][pool]
+        for f in (self.data / hu.FOLDER).iterdir():
+            f.unlink()
+        return u
+
+    def codex(self, used=0.4, resets_in=86400, age=3 * 86400):
+        return SubscriptionUsage("codex", "ok", [Window("weekly", used, WEEK * 60, NOW + resets_in)], "", NOW,
+                                 observed_at=NOW - age)
+
+    def test_usage_is_known_only_from_an_exact_figure_for_a_limit_still_open(self):
+        """What `usage --unknown skip` goes by. Two readings that each say too little don't add up to enough."""
+        log = self.codex(resets_in=-3600, age=8 * 86400)
+        reset = "read 8 days ago, before its limits reset"
+        old = "host reading is 20 min old, over its limit of 15 min"
+        for what, host, own, why in (
+                ("a log whose limits have reset, and an estimate", reading(confidence="estimated"), log, "an estimate"),
+                ("and a refused reading", reading(confidence="high"), log, reset),
+                ("and a stale one", reading(age=1200), log, reset + "; " + old),
+                ("a status line whose only limit has reset", reading(window(0.6, 300, -300), age=600), None,
+                 "read 10 min ago, before its limits reset"),
+                ("a failed read, and an estimate", reading(confidence="estimated"),
+                 replace(self.codex(age=3600), status="unknown", detail="HTTP 500"), "an estimate"),
+                ("a log whose limits have reset, and an exact reading", reading(), log, ""),
+                ("a log with an open limit, and an estimate", reading(confidence="estimated"), self.codex(), ""),
+                ("a log with an open limit, and a refused reading", reading(confidence="high"), self.codex(), "")):
+            with self.subTest(what):
+                self.assertEqual(doubt(self.merged(host, own=own), NOW), why)
+
+    def test_a_refused_reading_changes_no_pace(self):
+        for own in (self.codex(resets_in=-3600, age=8 * 86400), self.codex()):
+            u = self.merged(reading(confidence="high"), own=own)
+            self.assertEqual((u.status, u.windows), ("ok", own.windows))
+            self.assertEqual(subscription_pace(u, NOW), subscription_pace(own, NOW))
+
+    def test_two_limits_of_the_same_length_both_count(self):
+        month = 30 * 1440
+        for limits in ((window(0.8, month), window(0.03, month)), (window(0.03, month), window(0.8, month))):
+            u = self.merged(reading(*limits), pool="cursor")
+            self.assertEqual((len(u.windows), near_limit(u, NOW)), (2, True))
+            u = self.merged(reading(*limits), own=self.codex())
+            self.assertEqual((len(u.windows), near_limit(u, NOW)), (3, True))
+            u = self.merged(reading(*limits), reading(window(0.9, month), age=30, confidence="estimated"))
+            self.assertEqual((len(u.windows), near_limit(u, NOW)), (2, True))  # lower than one of the exact figures
+
+    def test_a_combined_figure_says_what_it_rests_on(self):
+        estimate = dict(confidence="estimated")
+        five = window(0.9, 300, 3600)
+        for what, host, own, says in (
+                ("the host's alone", reading(), self.codex(), "host reading"),
+                ("the router's alone", reading(window(0.9), **estimate), self.codex(), "read 3 days ago"),
+                ("the host's for one limit", reading(five), self.codex(), "partly host reading, read 3 days ago"),
+                ("its estimate for one limit", reading(five, **estimate), self.codex(),
+                 "partly host estimate, read 3 days ago"),  # not "estimated": the plan's usage is known
+                ("a higher estimate", reading(window(0.2), **estimate), self.codex(), "host estimate"),
+                ("an estimate alone", reading(**estimate), None, "host reading, estimated")):
+            with self.subTest(what):
+                self.assertEqual(about(self.merged(host, own=own), NOW), says)
+
+    def test_several_files_add_up_like_the_routers_own_reading(self):
+        def used(*host):
+            u = self.merged(*host)
+            return u.status, u.estimated, [round(w.used_fraction, 6) for w in u.windows]
+        estimate = dict(confidence="estimated")
+        self.assertEqual(used(reading(window(0.5), age=300), reading(window(0.4), age=30)), ("ok", False, [0.6]))
+        self.assertEqual(used(reading(window(0.4), age=30), reading(window(0.5), age=300)), ("ok", False, [0.6]))
+        both = reading(window(0.5)), reading(window(0.4), **estimate)  # seen at the same moment
+        self.assertEqual((used(*both), used(*both[::-1])), (("ok", False, [0.5]),) * 2)
+        # an estimate lowers no exact figure, not even a stale one, whose limit can't have come back
+        self.assertEqual(used(reading(window(0.5)), reading(window(0.7), age=30, **estimate)), ("ok", False, [0.5]))
+        self.assertEqual(used(reading(window(0.03), age=1200), reading(window(0.7), **estimate)), ("ok", True, [0.97]))
+        self.assertEqual(used(reading(window(0.5)), reading(window(0.4), age=30, **estimate)), ("ok", False, [0.6]))
+        u = self.merged(reading(window(), window(0.02, model="fable"), age=300), reading(age=30))
+        self.assertAlmostEqual(u.scoped["fable"][0].used_fraction, 0.98)  # the newer file doesn't give that cap
+        u = self.merged(reading(), reading(window(remaining=7)))
+        self.assertEqual((u.status, u.detail),
+                         ("ok", "host reading, host reading refused: remaining must be from 0 to 1"))
+
+    def test_a_reading_dated_ahead_counts_as_the_oldest(self):
+        """The computer's clock was wrong when it was taken."""
+        [w] = self.merged(reading(window(0.9)), own=self.codex(0.95, age=-86400)).windows
+        self.assertAlmostEqual(w.used_fraction, 0.1)
+
     def test_a_stale_or_refused_reading_gives_way_to_the_routers_own(self):
         self.save(claude=reading(window(0.02), age=7200), codex=reading(age=7200))
         got = self.current()
-        self.assertEqual((got["codex"].status, got["codex"].read_at), ("ok", NOW))
-        self.assertEqual(got["codex"].detail, "")
+        self.assertEqual((got["codex"].status, got["codex"].detail), ("ok", ""))
         self.assertEqual(got["claude"].detail, "host reading is 2 h old, over its limit of 15 min")
         self.assertTrue(near_limit(got["claude"], NOW))
         self.save(claude=reading(confidence="high"))
@@ -251,7 +334,7 @@ class CurrentUsageTest(HostCase):
     def test_a_refused_reading_is_named_even_when_the_routers_own_stands_in(self):
         self.save(codex=reading(confidence="high"))
         u = self.current()["codex"]
-        self.assertEqual((u.status, u.read_at), ("ok", NOW))
+        self.assertEqual(u.status, "ok")
         self.assertEqual(u.detail, "host reading refused: confidence must be exact or estimated")
         self.save(codex=reading(age=7200))  # a host that is idle needs no word
         self.assertEqual(self.current()["codex"].detail, "")
@@ -319,8 +402,8 @@ class HostAndCacheTest(HostCase):
     def test_a_limit_the_router_saw_outlives_a_host_file_that_comes_and_goes(self):
         self.assertTrue(near_limit(self.at(0)["claude"], NOW))
         self.used["claude"] = None
-        for minutes in (20, 40):  # it can't read the plan any more, and the host sees that it was topped up
-            u = self.at(minutes, claude=reading(window(0.9), age=-minutes * 60))["claude"]
+        for minutes in (20, 40):  # it can't read the plan any more, and the host saw that it was topped up
+            u = self.at(minutes, claude=reading(window(0.9), age=-(minutes - 5) * 60))["claude"]
             self.assertEqual((u.status, near_limit(u, NOW)), ("ok", False))
         u = self.at(45)["claude"]
         self.assertEqual((u.status, u.detail), ("unknown", "HTTP 429"))

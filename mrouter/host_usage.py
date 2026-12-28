@@ -7,12 +7,11 @@ from __future__ import annotations
 import json
 import math
 import re
-from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from .pace import SubscriptionUsage, Window, age_text, seen_at
+from .pace import SubscriptionUsage, Window, age_text, doubt, seen_at
 from .routes import Routes, routed_pools
 from .usage_sources import (LOGIN_OFF, USAGE_TTL_S, _parse_iso, _unknown, cached_usage, max_ages, read_all,
                             window_name, with_pool_settings)
@@ -105,17 +104,13 @@ def _reading(pool: str, raw: Any, now: float, max_age: float) -> SubscriptionUsa
                              estimated=confidence == "estimated")
 
 
-def read_host(folder: Path, now: float,
-              max_age_by_pool: Optional[Dict[str, float]] = None) -> Tuple[Dict[str, SubscriptionUsage], List[str]]:
-    """The best reading for each pool in `folder`'s files (a usable one, then an exact one, then the newest), and one
-    line for each file that can't be used."""
+def read_host(folder: Path, now: float, max_age_by_pool: Optional[Dict[str, float]] = None
+              ) -> Tuple[Dict[str, List[SubscriptionUsage]], List[str]]:
+    """Each pool's readings, one for every file in `folder` that names it, and one line for each file that can't be
+    used."""
     ages = max_age_by_pool or {}
-    best: Dict[str, SubscriptionUsage] = {}
+    readings: Dict[str, List[SubscriptionUsage]] = {}
     problems: List[str] = []
-
-    def rank(u: SubscriptionUsage) -> tuple:
-        return u.status == "ok", u.status == "ok" and not u.estimated, bool(u.windows), u.read_at
-
     for path in sorted(p for p in folder.glob("*.json") if not p.name.startswith(".")):
         try:
             doc = json.loads(path.read_text(encoding="utf-8"))
@@ -127,39 +122,61 @@ def read_host(folder: Path, now: float,
                             % (FOLDER, path.name, VERSION))
             continue
         for pool, raw in doc["pools"].items():
-            u = _reading(pool, raw, now, ages.get(pool, USAGE_TTL_S))
-            if pool not in best or rank(u) > rank(best[pool]):
-                best[pool] = u
-    return best, problems
+            readings.setdefault(pool, []).append(_reading(pool, raw, now, ages.get(pool, USAGE_TTL_S)))
+    return readings, problems
 
 
-def _combine(host: SubscriptionUsage, own: Optional[SubscriptionUsage], now: float) -> SubscriptionUsage:
-    """What the host and the router know about one pool, as one reading. A limit only one of them gives is kept
-    until it resets. Where both give it, the later figure counts, except an estimate lower than an exact one: within
-    a window, usage only grows. It is usable when either is, and exact when one of those is. A refused host reading
-    (it has no windows) is named in any case, so its writer can mend it."""
-    if own is None:
-        return host
-    before, after = sorted((host, own), key=seen_at)
+def _combine(hosts: List[SubscriptionUsage], own: Optional[SubscriptionUsage], now: float) -> SubscriptionUsage:
+    """What the host's readings and the router's own say about one pool, as one reading.
 
-    def join(old: List[Window], new: List[Window]) -> List[Window]:
-        out = list(new)
-        for w in (w for w in old if w.resets_at > now):
-            same = [x for x in out if x.name == w.name]
-            if not same or (after.estimated and all(w.used_fraction > x.used_fraction for x in same)):
-                out = [x for x in out if x.name != w.name] + [w]
-        return out
-    usable = [u for u in (host, own) if u.status == "ok"]
-    if usable:
-        base = max(usable, key=lambda u: (not u.estimated, seen_at(u)))
-        detail = base.detail if host.windows else host.detail
+    A limit only one of them gives counts until it resets. Where several give it, the latest figure counts, except an
+    estimate lower than the latest exact one: within a window, usage only grows. The plan's usage is known when one
+    reading makes it known by itself, usable and with a limit still open, and exact when one of those is exact."""
+    def taken(u: SubscriptionUsage) -> Tuple[float, bool]:
+        """Its place in time. One dated ahead (by a clock that was wrong) could be of any age, so it comes first."""
+        return (seen_at(u) if seen_at(u) <= now + CLOCK_SLACK_S else 0.0), not u.estimated
+
+    readings = sorted(hosts + ([own] if own else []), key=taken, reverse=True)  # the latest first
+    used: List[SubscriptionUsage] = []  # those whose figures count
+
+    def join(limits: Callable[[SubscriptionUsage], List[Window]]) -> List[Window]:
+        given: Dict[str, List[Tuple[SubscriptionUsage, List[Window]]]] = {}  # by name; a plan can have two weekly ones
+        for u in readings:
+            still_open = [w for w in limits(u) if w.resets_at > now]
+            for name in dict.fromkeys(w.name for w in still_open):
+                given.setdefault(name, []).append((u, [w for w in still_open if w.name == name]))
+        out: List[Window] = []
+        for figures in given.values():
+            best = figures[0]
+            exact = next((f for f in figures if not f[0].estimated), best)
+            if max(w.used_fraction for w in exact[1]) > max(w.used_fraction for w in best[1]):
+                best = exact
+            used.append(best[0])
+            out += best[1]
+        return sorted(out, key=lambda w: w.window_seconds)
+
+    windows = join(lambda u: u.windows)
+    scoped = {k: join(lambda u: u.scoped.get(k, [])) for k in dict.fromkeys(k for u in readings for k in u.scoped)}
+    usable = [u for u in readings if u.status == "ok"]
+    known = [u for u in usable if any(w.resets_at > now for w in u.windows)]
+    if usable and not windows:  # every limit has reset: the latest reading still says that much
+        known, windows = usable[:1], usable[0].windows
+        used += known
+    refused = [u.detail for u in hosts if not u.windows]  # named in any case, so its writer can mend it
+    if known:
+        estimated = all(u.estimated for u in known)
+        guessed = [u for u in used if u.estimated and not estimated]  # beside an exact figure: usage is still known
+        named = guessed or [u for u in used if u in hosts]
+        note = "host estimate" if guessed else "host reading"
+        notes = [note if len(named) == len(used) else "partly " + note] if named else []
+        detail = ", ".join(notes + refused)
     else:
-        base = host
-        detail = host.detail if own.detail == LOGIN_OFF else "%s; %s" % (own.detail, host.detail)
-    return replace(base, detail=detail, windows=join(before.windows, after.windows),
-                   scoped={k: join(before.scoped.get(k, []), after.scoped.get(k, []))
-                           for k in {**before.scoped, **after.scoped}},
-                   observed_at=seen_at(after if after.windows else base))
+        estimated = False
+        old = [doubt(u, now) for u in readings if u in hosts and u.windows][:1]
+        detail = "; ".join(([doubt(own, now)] if own and own.detail != LOGIN_OFF else []) + old + refused)
+    return SubscriptionUsage(readings[0].subscription, "ok" if known else "unknown", windows, detail,
+                             min(map(seen_at, used), default=now), scoped={k: ws for k, ws in scoped.items() if ws},
+                             estimated=estimated)
 
 
 def current_usage(data: Path, routes: Routes, now: float, refresh: bool = False,
@@ -177,6 +194,6 @@ def current_usage(data: Path, routes: Routes, now: float, refresh: bool = False,
                             reader=partial(read_all, logins=routes.logins))
 
     usage = dict((own or read)(set(routed)))
-    for pool in (p for pools in routed.values() for p in pools if p in host):
+    for pool in dict.fromkeys(p for pools in routed.values() for p in pools if p in host):
         usage[pool] = _combine(host[pool], usage.get(pool), now)
     return with_pool_settings(usage, routes.pools), problems

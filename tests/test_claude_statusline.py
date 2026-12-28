@@ -41,7 +41,7 @@ class ClaudeStatusLineTest(unittest.TestCase):
     def reading(self):
         got, problems = read_host(self.root / "data" / FOLDER, time.time())
         self.assertEqual(problems, [])
-        return got.get("claude")
+        return got["claude"][0] if got else None
 
     def test_the_plans_limits_become_a_host_reading(self):
         self.assertEqual(self.run_line(rate_limits=self.limits()), "Opus 5.5  5h 24%  weekly 41%\n")

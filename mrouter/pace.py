@@ -79,7 +79,9 @@ def doubt(u: Optional[SubscriptionUsage], now: float) -> str:
         return u.detail or "not read"
     if u.estimated:
         return "an estimate"
-    if u.windows and all(w.resets_at <= now for w in u.windows):
+    if not u.windows:
+        return "no figures"
+    if all(w.resets_at <= now for w in u.windows):
         return "read %s ago, before its limits reset" % age_text(_age(u, now))
     return ""
 

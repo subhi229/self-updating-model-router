@@ -51,6 +51,7 @@ class PaceTest(unittest.TestCase):
         self.assertEqual(doubt(None, self.now), "not read")
         self.assertEqual(doubt(self.reading("unknown", [], "HTTP 500"), self.now), "HTTP 500")
         self.assertEqual(doubt(self.reading(estimated=True), self.now), "an estimate")
+        self.assertEqual(doubt(self.reading(windows=[]), self.now), "no figures")
 
     def test_an_old_reading_is_in_doubt_once_all_its_windows_have_reset(self):
         weekly = Window("weekly", 0.4, WEEK, self.now + 3600)

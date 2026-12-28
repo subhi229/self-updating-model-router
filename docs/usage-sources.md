@@ -1,9 +1,9 @@
 # Usage sources
 
-How the router learns how much of each subscription is left. For each one it takes the first of these it has:
+How the router learns how much of each subscription is left. It has two sources, and uses both when it has both:
 
-1. **A reading from the host:** a small file that another program keeps up to date ([format](#readings-from-the-host)). A subscription it covers isn't read any other way.
-2. **The router's own reader.** Codex's needs no login. The others open a login saved on your computer, so each works only once [you allow it](#permission-to-open-a-login).
+- **Its own readers.** Codex's needs no login. The others open a login saved on your computer, so each works only once [you allow it](#permission-to-open-a-login). From then on it is used whether or not the host supplies a reading too.
+- **Readings from the host:** small files that other programs keep up to date ([format](#readings-from-the-host)). With one, a plan can be balanced while its login stays off.
 
 | Subscription | Own reader | It opens | Network |
 |---|---|---|---|
@@ -65,11 +65,11 @@ A program that already knows how much of a plan is left can tell the router, whi
 | `resets_at` | When it resets, in either time format. May be left out only when `remaining` is 1 |
 | `model` | Optional, for a limit on some models only: a part of their model ids, such as `fable` |
 
-- **Run `usage.py` to check it.** A row that uses the file ends in `(host reading)`. A reading that can't be right (no date, dated ahead, a share above 1, a reset further off than the window is long) is refused, and the row says why.
+- **Run `usage.py` to check it.** A row that uses the file says `host reading`, or `partly host reading` when some of its figures come from elsewhere. A reading that can't be right (no date, dated ahead, a share above 1, a reset further off than the window is long) is refused, and the row says why.
 - **It goes stale after 15 minutes**, or the pool's `max_age_s` in `routes.json`, which may be longer here. After that it no longer makes the plan's usage known, but a limit it saw nearly used up still counts until that limit resets.
-- **It adds to what the router reads itself**, from Codex's logs or with a login you allowed. A limit only one of them gives is kept. Where both give it, the later figure counts, but an estimate never lowers an exact one. The file doesn't decide which logins are opened: to keep one closed, leave it off.
-- **An estimate is balanced like any other figure**, and marked `estimated` in the table and in picks. If you chose to [skip unknown usage](../README.md#when-usage-is-unknown), it counts as unknown.
-- **One file per program.** With several files, each pool's newest usable reading counts, an exact one before an estimate. Write to a name that doesn't end in `.json` first, then rename it, so the router never sees half a file.
+- **It adds to what the router reads itself**, from Codex's logs or with a login you allowed. A limit only one of them gives is kept until it resets. Where both give it, the later figure counts, but an estimate never lowers an exact one. The file doesn't decide which logins are opened: to keep one closed, leave it off.
+- **An estimate is balanced like any other figure**, and the table and picks say that it is one. If you chose to [skip unknown usage](../README.md#when-usage-is-unknown), a plan with nothing but an estimate counts as unknown.
+- **One file per program.** Several files add up the same way. Write to a name that doesn't end in `.json` first, then rename it, so the router never sees half a file.
 
 ### Claude Code's status line
 
@@ -117,7 +117,7 @@ This endpoint is undocumented and may change. If it fails, Claude's usage is unk
 - Reads the session logs (`*.jsonl`) changed in the last 14 days under `~/.codex/sessions` and `~/.codex/archived_sessions`, or under `$CODEX_HOME` when that is set. T3 Code moves a finished delegate's session to `archived_sessions`.
 - Takes the newest line that contains `rate_limits`, by the line's own `timestamp` (the file's change time when it has none). The newest reading is not always in the newest file: an old session that is written to again holds an old reading.
 - Uses `rate_limits.primary` and `rate_limits.secondary`. Each holds `used_percent` (0–100), `window_minutes` and `resets_at` (epoch seconds).
-- The value is as fresh as your last Codex turn on this computer. Once every window in it has reset, the plan counts as unused.
+- The value is as fresh as your last Codex turn on this computer. Once every window in it has reset, the plan counts as unused, unless a reading from the host has seen it since.
 
 ## opencode-go
 

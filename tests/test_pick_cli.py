@@ -166,6 +166,16 @@ class PickCliTest(unittest.TestCase):
         _, warnings = self.pools_of("--exclude-subscription", "cursor")
         self.assertNotIn("cursor", " ".join(warnings))  # the user left it out, not the router
 
+    def test_skip_is_not_fooled_by_two_readings_that_each_say_too_little(self):
+        """A Codex log from before its limits reset, and a host's estimate."""
+        self.set_catalog(usage={"unknown": "skip"})
+        self.set_usage(codex={"observed_at": FETCHED_EPOCH - 9 * 86400, "windows": [
+            dict(window(0.3), resets_at=FETCHED_EPOCH - 2 * 86400)]})
+        left = {"remaining": 0.4, "window_minutes": 10080, "resets_at": FETCHED_EPOCH + 3 * 86400}
+        for confidence, known in (("estimated", False), ("wrong", False), ("exact", True)):
+            self.host(codex={"observed_at": FETCHED_EPOCH + 3500, "confidence": confidence, "windows": [left]})
+            self.assertEqual("codex" in self.pools_of()[0], known, confidence)
+
     def test_skip_refuses_when_no_subscriptions_usage_is_known(self):
         unknown = {"status": "unknown", "windows": [], "detail": "HTTP 500"}
         self.set_usage(claude=unknown, codex=unknown, antigravity_gemini=unknown, antigravity_claude_gpt=unknown)
