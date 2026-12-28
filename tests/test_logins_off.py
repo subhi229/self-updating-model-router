@@ -95,6 +95,16 @@ class LoginsOffTest(unittest.TestCase):
         self.assertEqual(self.opened(), [])
         self.assertIn("coding/hard → ", out)  # it still picks
 
+    def test_a_host_file_makes_usage_known_without_a_login(self):
+        now = time.time()
+        (self.root / "data/host-usage").mkdir()
+        (self.root / "data/host-usage/host.json").write_text(json.dumps({"version": 1, "pools": {"claude": {
+            "observed_at": now, "confidence": "exact",
+            "windows": [{"remaining": 0.6, "window_minutes": 10080, "resets_at": now + 86400}]}}}))
+        [line] = [x for x in self.run_script("usage.py", "--refresh").splitlines() if x.startswith("claude ")]
+        self.assertRegex(line, r"^claude +ok .* weekly 40% .*\(host reading\)$")
+        self.assertEqual(self.opened(), [])
+
     def test_a_score_refresh_opens_no_login(self):
         """A pick with day-old scores fetches new ones first. That takes the Artificial Analysis key and no other."""
         self.scores(days_old=2)

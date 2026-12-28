@@ -66,7 +66,8 @@ A program that already knows how much of a plan is left can tell the router, whi
 | `model` | Optional, for a limit on some models only: a part of their model ids, such as `fable` |
 
 - **Run `usage.py` to check it.** A row that uses the file ends in `(host reading)`. A reading that can't be right (no date, dated ahead, a share above 1, a reset further off than the window is long) is refused, and the row says why.
-- **It goes stale after 15 minutes**, or the pool's `max_age_s` in `routes.json`, which may be longer here. The router then uses its own reader if it has one it may use; otherwise the plan's usage is unknown.
+- **It goes stale after 15 minutes**, or the pool's `max_age_s` in `routes.json`, which may be longer here. After that it no longer makes the plan's usage known, but a limit it saw nearly used up still counts until that limit resets.
+- **It adds to what the router reads itself**, from Codex's logs or with a login you allowed. A limit only one of them gives is kept. Where both give it, the later figure counts, but an estimate never lowers an exact one. The file doesn't decide which logins are opened: to keep one closed, leave it off.
 - **An estimate is balanced like any other figure**, and marked `estimated` in the table and in picks. If you chose to [skip unknown usage](../README.md#when-usage-is-unknown), it counts as unknown.
 - **One file per program.** With several files, each pool's newest usable reading counts, an exact one before an estimate. Write to a name that doesn't end in `.json` first, then rename it, so the router never sees half a file.
 
@@ -91,7 +92,7 @@ If you already have a status line, keep it and let both read the same input:
 
 - It needs a Claude plan and Claude Code's terminal app, and starts with a session's first reply.
 - The figures are as old as your last reply there, so they go stale 15 minutes after you stop. To accept them for an hour, set `"pools": {"claude": {"max_age_s": 3600}}` in `routes.json`.
-- They leave out caps on a single model, such as Fable's. The router's own Claude reader has those.
+- They leave out caps on a single model, such as Fable's. The router's own Claude reader has those, so if you use Fable, allow Claude's login as well: the router then uses both.
 
 ### T3 Code
 

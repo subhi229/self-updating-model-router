@@ -7,7 +7,7 @@ from unittest import mock
 
 import usage
 from mrouter import host_usage as hu
-from mrouter.pace import SubscriptionUsage, Window, near_limit, subscription_pace
+from mrouter.pace import SubscriptionUsage, Window, about, near_limit, subscription_pace
 from mrouter.routes import load_routes
 from mrouter.usage_sources import LOGIN_OFF, POOLS_OF, _parse_iso
 
@@ -187,29 +187,62 @@ class CurrentUsageTest(HostCase):
     def current(self):
         return hu.current_usage(self.data, load_routes(ROUTES_JSON), NOW, own=self.own)[0]
 
-    def test_a_subscription_the_host_covers_is_not_read(self):
-        self.save(claude=reading(), codex=reading())
+    def test_the_hosts_reading_counts_where_the_router_has_none(self):
+        self.save(claude=reading(), antigravity_gemini=reading(window(0.1)))
         got = self.current()
-        self.assertEqual((got["claude"].status, got["codex"].read_at), ("ok", NOW - 60))
-        self.assertEqual(self.asked, [{"cursor", "opencode-go", "antigravity"}])
-
-    def test_nothing_is_read_when_the_host_covers_everything(self):
-        self.save(claude=reading(), codex=reading(), cursor=reading(), opencode_go=reading(),
-                  antigravity_gemini=reading(), antigravity_claude_gpt=reading())
-        self.assertEqual({u.status for u in self.current().values()}, {"ok"})
-        self.assertEqual(self.asked, [])
-
-    def test_one_pool_of_two(self):
-        self.save(antigravity_gemini=reading(window(0.1)))
-        got = self.current()
-        self.assertIn("antigravity", self.asked[0])  # the other pool still needs its reader
-        self.assertAlmostEqual(got["antigravity-gemini"].windows[0].used_fraction, 0.9)
+        self.assertEqual((got["claude"].status, got["claude"].detail), ("ok", "host reading"))  # its login is off
+        self.assertAlmostEqual(got["antigravity-gemini"].windows[0].used_fraction, 0.2)  # the router's is newer
         self.assertAlmostEqual(got["antigravity-claude-gpt"].windows[0].used_fraction, 0.2)
+
+    def both(self, own, host, own_age=0, **more):
+        """Codex usage from the router's own reading of `own` ({window name: used}) and the host's of `host`."""
+        minutes = {"5h": 300, "weekly": WEEK}
+        u = SubscriptionUsage("codex", "ok", [Window(k, v, minutes[k] * 60, NOW + 3600) for k, v in own.items()], "",
+                              NOW, observed_at=NOW - own_age, scoped=more.pop("scoped", {}))
+        self.save(codex=reading(*[window(1 - v, minutes[k], 3600) for k, v in host.items()], **more))
+        got = hu.current_usage(self.data, load_routes(ROUTES_JSON), NOW, own=lambda need: {"codex": u})[0]["codex"]
+        return got, {w.name: round(w.used_fraction, 6) for w in got.windows}
+
+    def test_two_usable_readings_are_one_picture_of_the_plan(self):
+        day = 86400
+        for what, own, host, more, want in (
+                ("the newer figure counts", {"weekly": 0.2}, {"weekly": 0.4}, {"own_age": 2 * day}, {"weekly": 0.4}),
+                ("also when it is lower", {"weekly": 0.95}, {"weekly": 0.1}, {"own_age": 2 * day}, {"weekly": 0.1}),
+                ("and when it is the router's", {"weekly": 0.3}, {"weekly": 0.1}, {}, {"weekly": 0.3}),
+                ("a limit only one of them gives is kept", {"weekly": 0.95}, {"5h": 0.1}, {"own_age": 600},
+                 {"5h": 0.1, "weekly": 0.95}),
+                ("an estimate hides no exact figure", {"weekly": 0.95}, {"weekly": 0.4},
+                 {"own_age": 600, "confidence": "estimated"}, {"weekly": 0.95}),
+                ("but counts when it is higher", {"weekly": 0.2}, {"weekly": 0.95},
+                 {"own_age": 2 * day, "confidence": "estimated"}, {"weekly": 0.95})):
+            with self.subTest(what):
+                got, used = self.both(own, host, **more)
+                self.assertEqual((got.status, got.estimated, used), ("ok", False, want))
+
+    def test_an_older_reading_that_saw_the_limit_near_is_not_lost_behind_the_routers_older_one(self):
+        """Codex's own figure stands for days: a stale host reading can still be the newer of the two."""
+        got, used = self.both({"weekly": 0.2}, {"weekly": 0.95}, own_age=2 * 86400, age=1200)
+        self.assertEqual((got.status, used, near_limit(got, NOW)), ("ok", {"weekly": 0.95}, True))
+        self.assertEqual(about(got, NOW), "")  # the figure isn't 2 days old
+
+    def test_a_limit_that_has_reset_is_not_carried_over(self):
+        self.save(codex=reading(window(0.9, 300, 3600)))
+        old = SubscriptionUsage("codex", "ok", [Window("weekly", 0.95, WEEK * 60, NOW - 60)], "", NOW,
+                                observed_at=NOW - 86400)
+        got = hu.current_usage(self.data, load_routes(ROUTES_JSON), NOW, own=lambda names: {"codex": old})[0]
+        self.assertEqual([w.name for w in got["codex"].windows], ["5h"])
+
+    def test_a_models_own_limit_survives_a_host_that_does_not_give_it(self):
+        """Claude Code's status line leaves out Fable's cap."""
+        cap = [Window("weekly", 0.97, WEEK * 60, NOW + 3600)]
+        got, used = self.both({"weekly": 0.2}, {"weekly": 0.3}, own_age=600, scoped={"fable": cap})
+        self.assertEqual((used, got.scoped), ({"weekly": 0.3}, {"fable": cap}))
 
     def test_a_stale_or_refused_reading_gives_way_to_the_routers_own(self):
         self.save(claude=reading(window(0.02), age=7200), codex=reading(age=7200))
         got = self.current()
         self.assertEqual((got["codex"].status, got["codex"].read_at), ("ok", NOW))
+        self.assertEqual(got["codex"].detail, "")
         self.assertEqual(got["claude"].detail, "host reading is 2 h old, over its limit of 15 min")
         self.assertTrue(near_limit(got["claude"], NOW))
         self.save(claude=reading(confidence="high"))
@@ -285,20 +318,28 @@ class HostAndCacheTest(HostCase):
 
     def test_a_limit_the_router_saw_outlives_a_host_file_that_comes_and_goes(self):
         self.assertTrue(near_limit(self.at(0)["claude"], NOW))
-        self.at(20, claude=reading(age=-1200))  # the host covers it, while the others are read again
-        self.assertNotIn("claude", self.reads[-1])
         self.used["claude"] = None
-        u = self.at(25)["claude"]
+        for minutes in (20, 40):  # it can't read the plan any more, and the host sees that it was topped up
+            u = self.at(minutes, claude=reading(window(0.9), age=-minutes * 60))["claude"]
+            self.assertEqual((u.status, near_limit(u, NOW)), ("ok", False))
+        u = self.at(45)["claude"]
         self.assertEqual((u.status, u.detail), ("unknown", "HTTP 429"))
+        self.assertTrue(near_limit(u, NOW))  # all the router itself has seen
+
+    def test_a_failed_refresh_keeps_when_a_limit_was_seen(self):
+        self.at(0)
+        self.used["claude"] = None
+        self.save(claude=reading(window(0.9), age=600))  # older than what the router saw
+        u = hu.current_usage(self.data, self.routes, NOW + 300, refresh=True)[0]["claude"]
         self.assertTrue(near_limit(u, NOW))
 
-    def test_only_what_the_host_stopped_supplying_is_read(self):
+    def test_a_host_file_changes_nothing_about_what_is_read(self):
+        """The permission alone decides which logins are opened."""
         self.at(0, claude=reading(age=0))
         self.at(5, claude=reading(age=0))
-        self.assertEqual(len(self.reads), 1)  # the rest from the cache
-        got = self.at(14)
-        self.assertEqual(self.reads[1:], [{"claude"}])
-        self.assertEqual((got["claude"].status, got["codex"].read_at), ("ok", NOW))
+        self.at(14)
+        self.assertEqual(len(self.reads), 1)
+        self.assertIn("claude", self.reads[0])
 
     def test_a_reading_made_with_a_login_since_denied_is_not_used(self):
         self.routes.usage = {"logins": ["claude"]}
@@ -306,15 +347,7 @@ class HostAndCacheTest(HostCase):
         self.routes.usage = {"logins": []}
         self.at(5, claude=reading(age=-300))
         self.at(6)
-        self.assertEqual(self.reads[-1], {"claude"})
-
-    def test_a_pool_nothing_routes_to_is_no_reason_to_open_a_login(self):
-        for m in self.routes.models:
-            m.routes = [r for r in m.routes if r.provider != "antigravity" or r.model.startswith("gemini")]
-        self.at(0, antigravity_gemini=reading(age=0))
-        self.assertNotIn("antigravity", self.reads[0])
-        self.at(1, claude=reading(age=0))
-        self.assertIn("antigravity", self.reads[1])
+        self.assertEqual(len(self.reads), 2)  # again, without the login
 
 
 if __name__ == "__main__":

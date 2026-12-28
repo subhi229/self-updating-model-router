@@ -61,8 +61,13 @@ def age_text(seconds: float) -> str:
     return "%d h" % round(seconds / 3600) if seconds < 48 * 3600 else "%d days" % round(seconds / 86400)
 
 
+def seen_at(u: SubscriptionUsage) -> float:
+    """When the figures were current."""
+    return u.read_at if u.observed_at is None else u.observed_at
+
+
 def _age(u: SubscriptionUsage, now: float) -> float:
-    return now - (u.read_at if u.observed_at is None else u.observed_at)
+    return now - seen_at(u)
 
 
 def doubt(u: Optional[SubscriptionUsage], now: float) -> str:

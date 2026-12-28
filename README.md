@@ -135,7 +135,7 @@ A small pool can run dry mid-task before it reaches 90%. Set its own threshold, 
 
 | Subscription | Usage readable | How |
 |---|---|---|
-| Claude | once you allow it, with any per-model cap (Fable's) | your Claude Code login (Keychain on macOS, `~/.claude/.credentials.json` elsewhere). With no login: [Claude Code's status line](docs/usage-sources.md#claude-codes-status-line) |
+| Claude | once you allow it, with any per-model cap (Fable's) | your Claude Code login (Keychain on macOS, `~/.claude/.credentials.json` elsewhere). With no login: [Claude Code's status line](docs/usage-sources.md#claude-codes-status-line), without per-model caps |
 | Codex | yes | local Codex session logs, no login and no network |
 | OpenCode Go | once you allow it | OpenCode's usage endpoint, with your API key; [where the key is read from](docs/usage-sources.md#opencode-go) |
 | Antigravity | once you allow it, as two pools | T3 Code's Antigravity sign-in. Gemini models and Claude/GPT models have separate quotas, so they are balanced separately as `antigravity-gemini` and `antigravity-claude-gpt` |
@@ -151,7 +151,7 @@ python3 ~/.agents/skills/model-router/setup_router.py usage
 python3 ~/.agents/skills/model-router/setup_router.py usage --allow claude     # or --deny claude
 ```
 
-A program that already knows how much of a plan is left can supply it instead, in a small JSON file. While that file is current, the router doesn't read the plan itself: [file format](docs/usage-sources.md#readings-from-the-host).
+A program that already knows how much of a plan is left can supply it instead, in a small JSON file, and the login can stay off: [file format](docs/usage-sources.md#readings-from-the-host).
 
 ### When usage is unknown
 
@@ -163,7 +163,7 @@ If you would rather send no work to a plan it can't check, for example because y
 python3 ~/.agents/skills/model-router/setup_router.py usage --unknown skip
 ```
 
-Picks then use only plans with a current figure from the provider itself, not an estimate. When none of those can take the task, `pick.py` refuses (exit 7) and your agent tells you, rather than trying another model.
+Picks then use only plans with a figure from the provider itself, not an estimate, for a limit that hasn't reset since. Codex's figure is from its last session on this computer, so it can be days old if you haven't used Codex there; the pick shows its age. When none of those can take the task, `pick.py` refuses (exit 7) and your agent tells you, rather than trying another model.
 
 More on each source, and how to add a reader: [docs/usage-sources.md](docs/usage-sources.md).
 
@@ -451,7 +451,7 @@ git -C ~/.agents/skills/model-router pull --ff-only
 
 If git says it can't fast-forward, your copy has commits of its own: merge or rebase them yourself.
 
-Updates never touch your `routes.json` or data, which git ignores. In T3 Code your agent adds new models to `routes.json` itself. Elsewhere, copy new entries from `routes.example.json`, or rerun `setup_router.py init --force` and ping again.
+Updates never touch your `routes.json` or data, which git ignores. In T3 Code your agent adds new models to `routes.json` itself. Elsewhere, copy new entries from `routes.example.json`, or rerun `setup_router.py init --force`, which keeps your usage and pool settings, and ping again.
 
 A `routes.json` from before the xhigh effort level still works, but most of its routes run critical work at their `high` value (routes whose max value is `xhigh` send `xhigh`), and `setup_router.py check` notes how many. Say "refresh the router" to have your agent add the values, or copy each route's `effort_values` from `routes.example.json`. Where a route's max value was `xhigh`, also set its `max_level` to `xhigh`.
 

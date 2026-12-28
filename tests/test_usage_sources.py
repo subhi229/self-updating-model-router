@@ -304,6 +304,8 @@ class CacheTest(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             us.cached_usage(p, 1100.0 + us.USAGE_TTL_S + 1, {"codex"}, reader=reader)
             self.assertEqual(len(calls), 3)
+            us.cached_usage(p, 1100.0, {"codex"}, reader=reader)  # the clock was set back: its age isn't known
+            self.assertEqual(len(calls), 4)
 
     def test_a_longer_limit_for_a_pool_does_not_keep_the_routers_own_reading_longer(self):
         """`max_age_s` above 15 minutes is for readings from the host."""

@@ -12,7 +12,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
-from .pace import SubscriptionUsage, Window, age_text
+from .pace import SubscriptionUsage, Window, age_text, seen_at
 from .routes import Routes, routed_pools
 from .usage_sources import (LOGIN_OFF, USAGE_TTL_S, _parse_iso, _unknown, cached_usage, max_ages, read_all,
                             window_name, with_pool_settings)
@@ -133,35 +133,50 @@ def read_host(folder: Path, now: float,
     return best, problems
 
 
-def _choose(host: SubscriptionUsage, own: Optional[SubscriptionUsage]) -> SubscriptionUsage:
-    """The host's reading, unless it can't be used and the router has its own. A refused reading (it has no windows)
-    is named either way, so its writer can mend it. With no usable reading: why neither is, and what either last saw,
-    so a plan that one of them saw near its limit counts as near it."""
-    if own is None or host.status == "ok":
+def _combine(host: SubscriptionUsage, own: Optional[SubscriptionUsage], now: float) -> SubscriptionUsage:
+    """What the host and the router know about one pool, as one reading. A limit only one of them gives is kept
+    until it resets. Where both give it, the later figure counts, except an estimate lower than an exact one: within
+    a window, usage only grows. It is usable when either is, and exact when one of those is. A refused host reading
+    (it has no windows) is named in any case, so its writer can mend it."""
+    if own is None:
         return host
-    if own.status == "ok":
-        return own if host.windows else replace(own, detail=host.detail)
-    scoped = {k: own.scoped.get(k, []) + host.scoped.get(k, []) for k in {**own.scoped, **host.scoped}}
-    why = host.detail if own.detail == LOGIN_OFF else "%s; %s" % (own.detail, host.detail)
-    return replace(host, detail=why, windows=own.windows + host.windows, scoped=scoped)
+    before, after = sorted((host, own), key=seen_at)
+
+    def join(old: List[Window], new: List[Window]) -> List[Window]:
+        out = list(new)
+        for w in (w for w in old if w.resets_at > now):
+            same = [x for x in out if x.name == w.name]
+            if not same or (after.estimated and all(w.used_fraction > x.used_fraction for x in same)):
+                out = [x for x in out if x.name != w.name] + [w]
+        return out
+    usable = [u for u in (host, own) if u.status == "ok"]
+    if usable:
+        base = max(usable, key=lambda u: (not u.estimated, seen_at(u)))
+        detail = base.detail if host.windows else host.detail
+    else:
+        base = host
+        detail = host.detail if own.detail == LOGIN_OFF else "%s; %s" % (own.detail, host.detail)
+    return replace(base, detail=detail, windows=join(before.windows, after.windows),
+                   scoped={k: join(before.scoped.get(k, []), after.scoped.get(k, []))
+                           for k in {**before.scoped, **after.scoped}},
+                   observed_at=seen_at(after if after.windows else base))
 
 
 def current_usage(data: Path, routes: Routes, now: float, refresh: bool = False,
                   own: Optional[Callable[[Set[str]], Dict[str, SubscriptionUsage]]] = None
                   ) -> Tuple[Dict[str, SubscriptionUsage], List[str]]:
-    """The usage of each pool `routes` sends work to, and a line for each host file that can't be used. A subscription
-    is not read by the router at all while the host has fresh readings for every pool of it that is routed to. `own`
-    reads the others (default: the router's readers, through the cache in `data`)."""
+    """The usage of each pool `routes` sends work to, and a line for each host file that can't be used. The host's
+    readings add to the router's own, and never decide which login is opened: `routes.logins` alone does. `own` reads
+    subscriptions (default: the router's readers, through the cache in `data`)."""
     routed = routed_pools(routes)
     ages = max_ages(routes.pools)
     host, problems = read_host(data / FOLDER, now, ages)
 
-    def read(need: Set[str]) -> Dict[str, SubscriptionUsage]:
-        return cached_usage(data / "usage.json", now, need, refresh=refresh, max_age_by_pool=ages, key=routes.logins,
+    def read(names: Set[str]) -> Dict[str, SubscriptionUsage]:
+        return cached_usage(data / "usage.json", now, names, refresh=refresh, max_age_by_pool=ages, key=routes.logins,
                             reader=partial(read_all, logins=routes.logins))
 
-    need = {s for s, pools in routed.items() if not all(p in host and host[p].status == "ok" for p in pools)}
-    usage = dict((own or read)(need)) if need else {}
+    usage = dict((own or read)(set(routed)))
     for pool in (p for pools in routed.values() for p in pools if p in host):
-        usage[pool] = _choose(host[pool], usage.get(pool))
+        usage[pool] = _combine(host[pool], usage.get(pool), now)
     return with_pool_settings(usage, routes.pools), problems

@@ -58,7 +58,7 @@ class UsageCliTest(unittest.TestCase):
             self.assertEqual(r.stdout, "")
             self.assertEqual(list(Path(d).iterdir()), [])  # not even a usage cache
 
-    def test_a_subscription_the_host_covers_is_not_read(self):
+    def test_a_reading_from_the_host_is_shown_and_a_broken_file_named(self):
         catalog = json.loads((Path(__file__).parent / "fixtures" / "routes.json").read_text())
         for m in catalog["models"]:
             m["routes"] = [r for r in m["routes"] if r["provider"] == "claudeAgent"]
@@ -75,7 +75,6 @@ class UsageCliTest(unittest.TestCase):
                                    env=dict(os.environ, HOME=d), capture_output=True, text=True, timeout=60)
                     for more in ((), ("--json",))]
             self.assertEqual([r.returncode for r in runs], [0, 0], runs)
-            self.assertFalse((root / "data" / "usage.json").exists())  # nothing was read
         table, note = runs[0].stdout.splitlines()
         self.assertRegex(table, r"^claude +ok +pace .* weekly 40% .*\(host reading\)$")
         self.assertEqual(note, "note: data/host-usage/broken.json can't be used: not valid JSON")

@@ -181,6 +181,18 @@ class PickCliTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertTrue([w for w in json.loads(r.stdout)["warnings"] if w.startswith("usage unknown for claude")])
 
+    def test_skip_keeps_an_unchecked_plan_out_of_a_council(self):
+        args = ("--council", "--type", "coding", "--difficulty", "hard", "--json")
+        self.set_usage(codex={"status": "unknown", "windows": [], "detail": "HTTP 500"})
+
+        def pools():
+            r = self.run_pick(*args)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return {p["subscription"] for p in json.loads(r.stdout)["picks"]}
+        self.assertIn("codex", pools())
+        self.set_catalog(usage={"unknown": "skip"})
+        self.assertNotIn("codex", pools())
+
     def test_skip_never_ends_in_a_code_that_allows_another_model(self):
         """Exits 4 and 5 send the caller to the scorecard, whose models nobody checked the usage of."""
         self.set_catalog(usage={"unknown": "skip"})

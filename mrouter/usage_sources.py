@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
 from .files import write_atomic
-from .pace import SubscriptionUsage, Window
+from .pace import SubscriptionUsage, Window, seen_at
 from .routes import ANTIGRAVITY_POOLS, LOGIN_SUBSCRIPTIONS
 
 SUBSCRIPTIONS = ("claude", "codex", "cursor", "opencode-go", "antigravity")
@@ -248,7 +248,8 @@ def _keep_open_windows(new: Dict[str, SubscriptionUsage], last: Dict[str, Subscr
     for pool, u in new.items():
         if u.status != "ok" and not u.windows and pool in last:
             scoped = {k: ws for k, ws in ((k, still_open(ws)) for k, ws in last[pool].scoped.items()) if ws}
-            out[pool] = replace(u, windows=still_open(last[pool].windows), scoped=scoped)
+            out[pool] = replace(u, windows=still_open(last[pool].windows), scoped=scoped,
+                                observed_at=seen_at(last[pool]))
     return out
 
 
@@ -265,7 +266,8 @@ def cached_usage(cache_path: Path, now: float, only: Iterable[str], refresh: boo
     pools_of = {s: POOLS_OF.get(s, (s,)) for s in only}  # the cache is keyed by pool
     saved_key, usage = _load_cache(cache_path)
     if refresh or saved_key != key:
-        usage = {p: replace(u, read_at=0.0) for p, u in usage.items()}  # out of date, whenever each is next asked for
+        # Out of date, whenever each is next asked for.
+        usage = {p: replace(u, read_at=0.0, observed_at=seen_at(u)) for p, u in usage.items()}
 
     def current(pool: str) -> bool:
         return pool in usage and 0 <= now - usage[pool].read_at <= min(max_age_s, ages.get(pool, max_age_s))
