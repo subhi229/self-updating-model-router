@@ -1,20 +1,105 @@
 # Usage sources
 
-How `usage.py` reads each subscription's live usage. A subscription it can't read is reported as `unknown` and treated as neutral (pace 1.0), so routing still works, just without balancing that subscription.
+How the router learns how much of each subscription is left. For each one it takes the first of these it has:
 
-Each reader has a 5 second timeout, and the results are cached for 15 minutes in `data/usage.json`. A pool with `max_age_s` in `routes.json`'s `pools` block is read again, with the rest of its subscription, once its own reading is older than that; the other pools keep their cached readings.
+1. **A reading from the host:** a small file that another program keeps up to date ([format](#readings-from-the-host)). A subscription it covers isn't read any other way.
+2. **The router's own reader.** Codex's needs no login. The others open a login saved on your computer, so each works only once [you allow it](#permission-to-open-a-login).
 
-A route's own `pool` (a second account) has no reader: it is reported as `unknown` with the detail `no usage reader`, and cached like the others.
-
-| Subscription | Readable | Source | Network |
+| Subscription | Own reader | It opens | Network |
 |---|---|---|---|
-| `claude` | yes | Claude Code's saved login | `api.anthropic.com` |
-| `codex` | yes | local Codex session logs | none |
-| `opencode-go` | with an API key | OpenCode Go usage endpoint | `opencode.ai` |
+| `claude` | once allowed | Claude Code's saved login | `api.anthropic.com` |
+| `codex` | yes | local Codex session logs, no login | none |
+| `opencode-go` | once allowed | your OpenCode Go key | `opencode.ai` |
+| `antigravity` (two pools) | once allowed | T3 Code's Antigravity sign-in | `googleapis.com` |
 | `cursor` | not yet | — | — |
-| `antigravity` (two pools) | with T3 Code's Antigravity sign-in | Antigravity quota summary | `googleapis.com` |
+
+With neither, usage is `unknown`. The subscription then counts as evenly paced (pace 1.0) and the pick warns and says why, or it is left out if you [chose that](../README.md#when-usage-is-unknown).
+
+- Each reader has a 5 second timeout, and the results are cached for 15 minutes in `data/usage.json`. A pool with `max_age_s` in `routes.json`'s `pools` block is read again, with the rest of its subscription, once its own reading is older than that; the other pools keep their cached readings.
+- A read that fails resets nothing. A plan last seen near its limit still counts as near it until that limit resets, even while its usage is `unknown`.
+- A figure more than an hour old is shown with its age, in the usage table and in picks.
+- A route's own `pool` (a second account) has no reader: it is reported as `unknown` with the detail `no usage reader`, unless the host supplies it.
+
+## Permission to open a login
+
+```bash
+cd ~/.agents/skills/model-router
+python3 setup_router.py usage                  # what each login is, where it is sent, and whether it is allowed
+python3 setup_router.py usage --allow claude
+python3 setup_router.py usage --deny claude
+```
+
+The choice is saved in `routes.json` as `usage.logins`. All the code that opens a login is in `mrouter/login_usage.py`, which isn't even loaded while nothing is allowed. A login is used for the usage request and nothing else: the router never prints it, saves it or passes it on.
+
+This limits what the router does. It doesn't keep your logins from your agents: an agent that can run commands as you can read any file you can. If that matters on your computer, run agents as another user or in a sandbox.
+
+## Readings from the host
+
+A program that already knows how much of a plan is left can tell the router, which then needs no login for that plan. Save a file with any name ending in `.json` in the skill's `data/host-usage/` folder:
+
+```json
+{
+  "version": 1,
+  "pools": {
+    "claude": {
+      "observed_at": "2026-12-28T09:30:00Z",
+      "confidence": "exact",
+      "windows": [
+        {"remaining": 0.88, "window_minutes": 300, "resets_at": "2026-12-28T12:00:00Z"},
+        {"remaining": 0.59, "window_minutes": 10080, "resets_at": "2026-12-31T00:00:00Z"},
+        {"remaining": 0.25, "window_minutes": 10080, "resets_at": "2026-12-31T00:00:00Z", "model": "fable"}
+      ]
+    }
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `pools` | One entry per pool: `claude`, `codex`, `cursor`, `opencode-go`, `antigravity-gemini`, `antigravity-claude-gpt`, or a `pool` your `routes.json` names |
+| `observed_at` | When the provider gave these figures, not when the file was written. ISO time (UTC if it names no zone) or epoch seconds |
+| `confidence` | `exact`: the provider's own figures. `estimated`: worked out by the host, from token counts for example. Counts as `estimated` when left out |
+| `windows` | Every limit on the plan. At least one must cover the whole plan (no `model`) |
+| `remaining` | The share left, from 0 to 1 |
+| `window_minutes` | How long the window is: 300 for 5 hours, 10080 for a week |
+| `resets_at` | When it resets, in either time format. May be left out only when `remaining` is 1 |
+| `model` | Optional, for a limit on some models only: a part of their model ids, such as `fable` |
+
+- **Run `usage.py` to check it.** A row that uses the file ends in `(host reading)`. A reading that can't be right (no date, dated ahead, a share above 1, a reset further off than the window is long) is refused, and the row says why.
+- **It goes stale after 15 minutes**, or the pool's `max_age_s` in `routes.json`, which may be longer here. The router then uses its own reader if it has one it may use; otherwise the plan's usage is unknown.
+- **An estimate is balanced like any other figure**, and marked `estimated` in the table and in picks.
+- **One file per program.** With several files, the newest usable reading of each pool counts. Write to a name that doesn't end in `.json` first, then rename it, so the router never sees half a file.
+
+### Claude Code's status line
+
+Claude Code gives its status line command the plan's 5-hour and weekly limits. `claude_statusline.py` saves them as a reading for the router and shows them, as in `Opus 5.5  5h 24%  weekly 41%`. Add it to `~/.claude/settings.json`:
+
+```json
+{
+  "statusLine": {
+    "type": "command",
+    "command": "python3 ~/.agents/skills/model-router/claude_statusline.py"
+  }
+}
+```
+
+If you already have a status line, keep it and let both read the same input:
+
+```json
+"command": "in=$(cat); printf '%s' \"$in\" | python3 ~/.agents/skills/model-router/claude_statusline.py >/dev/null; printf '%s' \"$in\" | YOUR-COMMAND"
+```
+
+- It needs a Claude plan and Claude Code's terminal app, and starts with a session's first reply.
+- The figures are as old as your last reply there, so they go stale 15 minutes after you stop. To accept them for an hour, set `"pools": {"claude": {"max_age_s": 3600}}` in `routes.json`.
+- They leave out caps on a single model, such as Fable's. The router's own Claude reader has those.
+
+### T3 Code
+
+T3 Code shows plan limits in its own window but doesn't yet give them to agents or save them where a script can read them, so the router can't take them from there.
 
 ## claude
+
+Opens a login, so [allow it](#permission-to-open-a-login) first.
 
 1. Reads Claude Code's login.
    - **macOS:** the Keychain item `Claude Code-credentials`. The first read may show a Keychain access prompt.
@@ -24,16 +109,18 @@ A route's own `pool` (a second account) has no reader: it is reported as `unknow
 4. Uses `five_hour` (a 5 hour session window) and `seven_day` (a weekly window). Each holds `utilization` (0–100) and `resets_at`, and is `null` while inactive.
 5. Also reads per-model caps from `limits`: each entry with a `scope_key` and `group` `weekly` (Fable's weekly cap: `kind` `weekly_scoped`, `scope_key` `fable`). `percent_precise` (else `percent`) is the share of that model's own cap, not of the plan. These count only for Claude routes whose model id contains the scope key, so the cap moves Fable's picks and leaves Opus and the others on the plan's figure. An entry it can't read is skipped without affecting the plan's reading.
 
-This endpoint is undocumented and may change. If it fails, Claude counts as neutral.
+This endpoint is undocumented and may change. If it fails, Claude's usage is unknown.
 
 ## codex
 
 - Reads the session logs (`*.jsonl`) changed in the last 14 days under `~/.codex/sessions` and `~/.codex/archived_sessions`, or under `$CODEX_HOME` when that is set. T3 Code moves a finished delegate's session to `archived_sessions`.
 - Takes the newest line that contains `rate_limits`, by the line's own `timestamp` (the file's change time when it has none). The newest reading is not always in the newest file: an old session that is written to again holds an old reading.
 - Uses `rate_limits.primary` and `rate_limits.secondary`. Each holds `used_percent` (0–100), `window_minutes` and `resets_at` (epoch seconds).
-- The value is as fresh as your last Codex turn.
+- The value is as fresh as your last Codex turn on this computer. Once every window in it has reset, the plan counts as unused.
 
 ## opencode-go
+
+Opens a key, so [allow it](#permission-to-open-a-login) first.
 
 - Calls `GET https://opencode.ai/zen/go/v1/usage` with `Authorization: Bearer <key>`.
 - Uses `usage.rolling` (5 h), `usage.weekly` and `usage.monthly`. Each holds `percent` (0–100) and `resetsAt` (ISO).
@@ -52,6 +139,8 @@ This endpoint is undocumented and may change. If it fails, Claude counts as neut
 
 ## antigravity
 
+Opens a login, so [allow it](#permission-to-open-a-login) first.
+
 Antigravity meters two quota pools that don't draw on each other, each with a 5 hour and a weekly window. The router reads and balances them as two subscriptions:
 
 - `antigravity-gemini`: bucket ids `gemini-*`, used by routes whose model id starts with `gemini`.
@@ -68,7 +157,7 @@ No sign-in, a 401 or 403, or any other failure reports both pools as `unknown`. 
 
 ## cursor
 
-There is no reader yet. Cursor exposes plan usage only to an authenticated client. Pull requests are welcome.
+There is no reader yet. Cursor exposes plan usage only to an authenticated client. Until then, the host can [supply it](#readings-from-the-host). Pull requests are welcome.
 
 ## Adding a reader
 
@@ -78,4 +167,4 @@ Write a function `read_<name>(now) -> SubscriptionUsage` in `mrouter/usage_sourc
 - `window_seconds`
 - `resets_at` (epoch seconds)
 
-Register it in `_default_readers()`, and add a test with a fixture of made-up values. A subscription with several quota pools returns `{pool: SubscriptionUsage}` from one reader, lists its pools in `POOLS_OF`, and says which pool each route draws from in `pool_of()` in `mrouter/routes.py`.
+Register it in `default_readers()`, and add a test with a fixture of made-up values. A reader that opens a login or key goes in `mrouter/login_usage.py` instead, so that it needs the user's permission: add it to `READERS` there, its name to `LOGIN_SUBSCRIPTIONS` in `mrouter/routes.py`, and what it opens and where that is sent to `LOGIN_USE` in `setup_router.py`. A subscription with several quota pools returns `{pool: SubscriptionUsage}` from one reader, lists its pools in `POOLS_OF`, and says which pool each route draws from in `pool_of()` in `mrouter/routes.py`.

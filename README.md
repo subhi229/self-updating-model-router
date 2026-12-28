@@ -55,7 +55,7 @@ flowchart LR
 
 - **Automatic:** each pick checks how old the saved scores are. Once they are 24 hours old it fetches fresh rankings first, so one pick a day takes a few seconds longer. Picks started at the same moment share that one fetch. That costs 4 requests of the free tier's 100 a day, and it retries at most every 6 hours when you're offline.
 - **New models, also automatic:** when the rankings list a model from a vendor you use that your catalog lacks, the next pick says so. In T3 Code your agent then asks your providers which of them offer it, adds those routes and pings them. It does this right after starting the task in hand, without being asked. A model no provider offers yet is looked up again each week. Other hosts can't list what their providers offer, so there the scorecard names the new models.
-- **Full refresh:** "refresh the router" does all of that in one go, and also updates the skill itself and pings every model again. Schedule it weekly, or say it whenever you like; neither is needed for new models to arrive.
+- **Full refresh:** "refresh the router" does all of that in one go, pings every model again, and says whether the skill itself has an [update](#updating). Schedule it weekly, or say it whenever you like; neither is needed for new models to arrive.
 - **Safety net:** if scores are more than 14 days old (say the refresh keeps failing), every pick carries a warning.
 
 ## What it picks
@@ -135,14 +135,37 @@ A small pool can run dry mid-task before it reaches 90%. Set its own threshold, 
 
 | Subscription | Usage readable | How |
 |---|---|---|
-| Claude | yes, with any per-model cap (Fable's) | your Claude Code login (Keychain on macOS, `~/.claude/.credentials.json` elsewhere) |
-| Codex | yes | local Codex session logs, no network |
-| OpenCode Go | with an API key | OpenCode's usage endpoint; [where the key is read from](docs/usage-sources.md#opencode-go) |
-| Antigravity | yes, as two pools | T3 Code's Antigravity sign-in. Gemini models and Claude/GPT models have separate quotas, so they are balanced separately as `antigravity-gemini` and `antigravity-claude-gpt` |
+| Claude | once you allow it, with any per-model cap (Fable's) | your Claude Code login (Keychain on macOS, `~/.claude/.credentials.json` elsewhere). With no login: [Claude Code's status line](docs/usage-sources.md#claude-codes-status-line) |
+| Codex | yes | local Codex session logs, no login and no network |
+| OpenCode Go | once you allow it | OpenCode's usage endpoint, with your API key; [where the key is read from](docs/usage-sources.md#opencode-go) |
+| Antigravity | once you allow it, as two pools | T3 Code's Antigravity sign-in. Gemini models and Claude/GPT models have separate quotas, so they are balanced separately as `antigravity-gemini` and `antigravity-claude-gpt` |
 | Cursor | not yet | counted as neutral (pace 1.0) |
 | A second account | no | its own pool, counted as neutral (pace 1.0); see [Your catalog](#your-catalog-routesjson) |
 
-Details and how to add a reader: [docs/usage-sources.md](docs/usage-sources.md).
+### Your logins stay closed until you allow them
+
+Reading Claude, OpenCode Go or Antigravity usage opens a login saved on your computer, so each one is off until you allow it. Setup asks you. To see what each login is and where it is sent, or to change your mind:
+
+```bash
+python3 ~/.agents/skills/model-router/setup_router.py usage
+python3 ~/.agents/skills/model-router/setup_router.py usage --allow claude     # or --deny claude
+```
+
+A program that already knows how much of a plan is left can supply it instead, in a small JSON file. While that file is current, the router doesn't read the plan itself: [file format](docs/usage-sources.md#readings-from-the-host).
+
+### When usage is unknown
+
+The router may not know how much of a plan is left: you haven't allowed its login, a read failed, or the last reading is too old. It then counts the plan as evenly paced and the pick says so. A plan last seen near its limit still counts as near it until that limit resets.
+
+If you would rather send no work to a plan it can't check, for example because yours bills for use past its limit, run:
+
+```bash
+python3 ~/.agents/skills/model-router/setup_router.py usage --unknown skip
+```
+
+Picks then use only plans with a current figure from the provider itself, not an estimate. When none of those can take the task, `pick.py` refuses (exit 7) and your agent tells you, rather than trying another model.
+
+More on each source, and how to add a reader: [docs/usage-sources.md](docs/usage-sources.md).
 
 ## Supported hosts
 
@@ -224,10 +247,10 @@ The agent will:
 1. create your own `routes.json` from the example catalog, keeping only the providers you have;
 2. ping every model with a one-line connectivity check, and mark each one `ok` or `failed`;
 3. fetch the rankings (4 API requests) and build `scorecard.md`;
-4. read your subscription usage;
-5. offer a weekly "refresh the router" job. Picks refresh old scores and add new models on their own; the weekly job also keeps the skill itself up to date (see Updating) and pings every model again.
+4. show which saved logins the router could open to read your usage, and ask which to allow;
+5. offer a weekly "refresh the router" job. Picks refresh old scores and add new models on their own; the weekly job also pings every model again and says when the skill itself has an update (see [Updating](#updating)).
 
-On macOS, the first usage read may ask whether `python3` can use the **Claude Code-credentials** Keychain item. Choose *Always Allow* to balance your Claude usage, or *Deny* to treat it as neutral.
+If you allow Claude, macOS may ask on the first read whether `python3` can use the **Claude Code-credentials** Keychain item. Choose *Always Allow*, or *Deny* to leave Claude's usage unknown.
 
 <details>
 <summary>Setting up by hand, without an agent</summary>
@@ -238,6 +261,7 @@ python3 setup_router.py init --providers claudeAgent codex     # the providers y
 python3 setup_router.py list                                   # every route and its model id
 python3 setup_router.py mark claudeAgent claude-opus-5-5 ok    # repeat for each model you can use
 python3 refresh.py                                             # fetch the rankings
+python3 setup_router.py usage --allow claude                   # optional: logins it may open to read usage
 python3 setup_router.py check                                  # prints "ready" when done
 ```
 
@@ -259,7 +283,8 @@ Routing: coding/hard → GPT-6.2 Astra via codex (gpt-6.2-astra) options {"reaso
 | `$model-router review this supplier contract` | shows the pick, alternates and usage, then asks whether to run it |
 | `$model-router review this contract and do it` | picks and delegates straight away |
 | "…and I need it in ten minutes" | your agent asks for a [faster pick](#speed-on-request) and tells you what it gave up |
-| "refresh the router" | updates the skill, fresh scores, adds new models, pings every model, reports changes |
+| "refresh the router" | fresh scores, adds new models, pings every model, reports changes and any update to the skill |
+| "update the model router" | shows what the new version changes, then installs it if you agree |
 | "set up the model router" | the setup above |
 
 **From the command line.** Example output (scores and usage made up):
@@ -278,7 +303,7 @@ $ python3 usage.py
 claude                 ok       pace 0.80  5h 10% (resets 2026-12-09)  weekly 40% (resets 2026-12-12)
 codex                  ok       pace 0.45  weekly 15% (resets 2026-12-14)
 cursor                 unknown  not supported: needs Cursor token
-opencode-go            unknown  no OpenCode Go API key
+opencode-go            unknown  off: needs your saved login, see setup_router.py usage
 antigravity-gemini     ok       pace 0.60  5h 20% (resets 2026-12-09)  weekly 25% (resets 2026-12-14)
 antigravity-claude-gpt ok       pace 0.10  5h 0% (resets 2026-12-10)  weekly 5% (resets 2026-12-12)
 ```
@@ -312,6 +337,7 @@ Exit codes:
 | 4 | no ranking data |
 | 5 | no eligible model |
 | 6 | not set up |
+| 7 | refused: `routes.json` [skips unknown usage](#when-usage-is-unknown) and nothing else can take the task. No other model should stand in |
 
 In `--json`, `faster` says whether `--faster` was passed, and a faster pick carries `speedup` (how many times faster than the usual pick) and `speed_estimated`.
 
@@ -322,9 +348,10 @@ With `--env t3`, a pick ends with `new models: NAME, …` when the rankings list
 | Script | Does |
 |---|---|
 | `refresh.py` | Fetches rankings and writes `data/`, `scorecard.md` and `changelog.md`. The changelog gets an entry on days when a pick changes, and `data/` keeps each day's copy of the rankings and picks for 30 days. `--input FILE` re-scores saved data without an API request; `--tier pro` uses a Pro key's benchmarks. |
-| `usage.py` | Prints the pace of each subscription, and of any per-model cap on its own line (`claude (fable)`). `--refresh` skips the 15-minute cache. Exit 6 before setup; it reads nothing then. |
-| `setup_router.py` | `check`, `init`, `list` and `mark`; see Setup. `new` lists released models your `routes.json` lacks. `map [FILE…]` adds the routes T3 Code offers for them, read from saved `orchestrator_capabilities` results, and records a new Artificial Analysis name for a model already in the catalog (with no files it does only that). It never changes existing routes and backs up `routes.json` to `data/` first. Each run notes the new models it found no route for in `data/new-models.json`, so picks leave them alone for a week. |
-| `update.py` | Updates the skill from the git remote you cloned from, fast-forward only; see Updating. `--check` only reports. Exit 0 up to date or updated, 7 update available but not applied (or stopped partway; the message says which), 8 can't check. |
+| `usage.py` | Prints the pace of each subscription, and of any per-model cap on its own line (`claude (fable)`), or why its usage is unknown. `--refresh` skips the 15-minute cache. Exit 6 before setup; it reads nothing then. |
+| `claude_statusline.py` | A status line for Claude Code that also gives the router Claude's usage, with no login; see [its setup](docs/usage-sources.md#claude-codes-status-line). |
+| `setup_router.py` | `check`, `init`, `list` and `mark`; see Setup. `usage` shows and changes which saved logins the router may open, and what picks do when usage is unknown. `new` lists released models your `routes.json` lacks. `map [FILE…]` adds the routes T3 Code offers for them, read from saved `orchestrator_capabilities` results, and records a new Artificial Analysis name for a model already in the catalog (with no files it does only that). It never changes existing routes and backs up `routes.json` to `data/` first. Each run notes the new models it found no route for in `data/new-models.json`, so picks leave them alone for a week. |
+| `update.py` | Reports new commits on the git remote you cloned from, and applies them, fast-forward only, up to the one you name with `--apply COMMIT`; see [Updating](#updating). `--check` only reports, even with automatic updates on. Exit 0 up to date or updated, 7 update available but not applied (or stopped partway; the message says which), 8 can't check. |
 
 Every script that reads `routes.json` stops with exit 1 and one line naming the model and route at fault when it is invalid.
 
@@ -369,7 +396,12 @@ Every script that reads `routes.json` stops with exit 1 and one line naming the 
   "pools": {"antigravity-claude-gpt": {"near_limit": 0.6, "max_age_s": 60}}
   ```
 
-  `setup_router.py check` notes a name here that matches no pool.
+  `setup_router.py check` notes a name here that matches no pool. For [readings from the host](docs/usage-sources.md#readings-from-the-host), `max_age_s` is how old one may be, and it may be longer than 900.
+- **`usage`** (optional, at the top level) holds what `setup_router.py usage` sets. `logins` lists the subscriptions whose saved login the router may open to read usage: `claude`, `opencode-go`, `antigravity`, or none, the default. `unknown` says what picks do with a subscription whose usage isn't known: `neutral`, the default, or `skip`.
+
+  ```json
+  "usage": {"logins": ["claude"], "unknown": "neutral"}
+  ```
 - **New models are added for you** in T3 Code. When a new model ships, the next score refresh ranks it and the next pick names it on a `new models:` line. Your agent then asks T3 Code which of your providers offer it, adds an entry with a route for each, and pings them, which marks each route ok or failed. The entry takes vision and context from the model's family, or from the vendor's newest model when the family is new, and is premium only if its family is. When every route of a model is relabelled as a newer version of it (a dated DeepSeek release, say), the entry switches to that version. A model no provider offers yet stays in `scorecard.md`, marked "not in routes.json", and is looked up again each week until one does. Mapping never removes or changes routes: to keep a model out, mark its routes `blocked` instead of deleting its entry. On other hosts, or to add a model yourself, copy an entry and change its fields.
 
 ## Privacy and network calls
@@ -377,42 +409,46 @@ Every script that reads `routes.json` stops with exit 1 and one line naming the 
 | Destination | When | What is sent |
 |---|---|---|
 | `artificialanalysis.ai` | refresh: 4 requests, about daily | your AA API key |
-| `api.anthropic.com` | usage check, cached 15 min, only if you route to Claude | your Claude Code login token, read locally |
-| `opencode.ai` | usage check, only if you route to OpenCode Go and a key is found | that key, from OpenCode's `auth.json`, `OPENCODE_API_KEY`, T3 Code's settings or the Keychain |
-| `daily-cloudcode-pa.googleapis.com` (consumer sign-ins) or `cloudcode-pa.googleapis.com` | usage check, only if you route to Antigravity and T3 Code is signed in to it | the access token and project id from T3 Code's Antigravity sign-in files |
+| `api.anthropic.com` | usage check, cached 15 min, only once you allow Claude's login | your Claude Code login token, read locally |
+| `opencode.ai` | usage check, only once you allow OpenCode Go's key and one is found | that key, from OpenCode's `auth.json`, `OPENCODE_API_KEY`, T3 Code's settings or the Keychain |
+| `daily-cloudcode-pa.googleapis.com` (consumer sign-ins) or `cloudcode-pa.googleapis.com` | usage check, only once you allow Antigravity's sign-in and T3 Code has one | the access token and project id from T3 Code's Antigravity sign-in files |
 | `oauth2.googleapis.com` | only when that access token has expired | the sign-in's refresh token, to get a new access token (nothing is written back) |
-| `github.com`, or wherever you cloned from | the weekly refresh, through `update.py` | a `git fetch` of this repository; nothing about your setup |
+| `github.com`, or wherever you cloned from | `update.py`, which a full refresh runs | a `git fetch` of this repository; nothing about your setup |
 
-- Nothing else is contacted, and there is no telemetry. Usage is read only for subscriptions that have working routes in your `routes.json`.
+- Nothing else is contacted, and there is no telemetry.
+- A login is opened only for a subscription you [allowed](#your-logins-stay-closed-until-you-allow-them) that also has working routes in your `routes.json`. It is used for that usage check alone, and never printed or saved.
+- That limits the router, not your agents. An agent that can run commands as you can read any file you can, with or without this skill.
 - Codex usage is read from local files.
 - Keys are never written into this folder.
 - `routes.json`, `data/`, `scorecard.md` and `changelog.md` are git-ignored, so your catalog and usage stay local.
 
 ## Updating
 
-The weekly "refresh the router" updates the skill first. `update.py` fetches new commits from the repository you cloned and fast-forwards to them, and the refresh summary lists what changed. If you have edited or committed files in the folder, it leaves the folder as it is and the summary says an update is waiting.
+Rankings and models are data, and arrive by themselves. A new version of the skill is code that will run on your computer, so it is installed only when you say so.
 
-Installed before 2026-12-17? Your copy doesn't have that step yet, so update once by hand:
+Say **"update the model router"**. Your agent shows you what the new version changes and installs it if you agree. Or do it yourself:
+
+```bash
+python3 ~/.agents/skills/model-router/update.py
+```
+
+This lists the new commits and prints two commands. `Review:` shows every changed line. `Apply:` installs exactly the version you reviewed, even if a newer one has come out since. A full refresh tells you when an update is waiting, but doesn't apply it.
+
+If you have edited or committed files in the folder, nothing is applied: the message says why, and how to merge by hand.
+
+**Automatic updates.** To have `update.py` install new versions as soon as it finds them, which makes the weekly refresh keep the skill up to date, create this file. New code then runs on your computer before you have read it. Delete the file to go back.
+
+```bash
+mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/model-router" && touch "${XDG_CONFIG_HOME:-$HOME/.config}/model-router/auto-update"
+```
+
+**Installed before 2026-12-28?** Earlier versions read your usage with saved logins and updated themselves without asking. After the update to this version both are off until you allow them: run `setup_router.py usage` for the logins, and create the file above for automatic updates. A copy from before 2026-12-17 has no `update.py`, so update it once with git:
 
 ```bash
 git -C ~/.agents/skills/model-router pull --ff-only
 ```
 
 If git says it can't fast-forward, your copy has commits of its own: merge or rebase them yourself.
-
-After that, this command updates at any time. It prints what changed, or why it didn't update:
-
-```bash
-python3 ~/.agents/skills/model-router/update.py
-```
-
-Without a weekly refresh, the skill only changes when you run it.
-
-Automatic updates run new code from this repository on your machine before you have read it. To get the notice in the refresh summary instead, and update by hand:
-
-```bash
-mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/model-router" && touch "${XDG_CONFIG_HOME:-$HOME/.config}/model-router/no-auto-update"
-```
 
 Updates never touch your `routes.json` or data, which git ignores. In T3 Code your agent adds new models to `routes.json` itself. Elsewhere, copy new entries from `routes.example.json`, or rerun `setup_router.py init --force` and ping again.
 

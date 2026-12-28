@@ -1,4 +1,5 @@
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -6,7 +7,7 @@ from pathlib import Path
 from mrouter import host_usage as hu
 from mrouter.pace import SubscriptionUsage, Window, near_limit, subscription_pace
 from mrouter.routes import load_routes
-from mrouter.usage_sources import LOGIN_OFF
+from mrouter.usage_sources import LOGIN_OFF, _parse_iso
 
 ROUTES_JSON = Path(__file__).resolve().parent / "fixtures" / "routes.json"
 NOW = 1_800_000_000.0  # 2027-01-15T08:00:00Z
@@ -130,6 +131,15 @@ class ReadHostTest(HostCase):
             "data/host-usage/deep.json can't be used: not valid JSON",
             "data/host-usage/half.json can't be used: not valid JSON",
             'data/host-usage/new.json can\'t be used: it needs "version": 1 and a "pools" object'])
+
+    def test_the_documented_example(self):
+        page = (Path(__file__).resolve().parent.parent / "docs" / "usage-sources.md").read_text()
+        [example] = [x for x in re.findall(r"```json\n(.*?)```", page, re.S) if '"observed_at"' in x]
+        (self.data / hu.FOLDER / "host.json").write_text(example)
+        observed = _parse_iso(json.loads(example)["pools"]["claude"]["observed_at"])
+        got, problems = hu.read_host(self.data / hu.FOLDER, observed + 60)
+        self.assertEqual((got["claude"].status, got["claude"].estimated, problems), ("ok", False, []))
+        self.assertEqual(set(got["claude"].scoped), {"fable"})
 
     def test_no_folder(self):
         self.assertEqual(hu.read_host(self.data / "missing", NOW), ({}, []))
