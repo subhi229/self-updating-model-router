@@ -115,7 +115,7 @@ With no usable row (no scorecard, a `—` cell, a route `list` doesn't print): s
 
 ## Setup
 
-Run on "set up the model router" or after exit 6. Repeat `python3 ~/.agents/skills/model-router/setup_router.py check` between steps; stop when it prints `ready`.
+Run on "set up the model router" or after exit 6. Repeat `python3 ~/.agents/skills/model-router/setup_router.py check` between steps: it lists what is left to do. When it prints `ready`, finish with step 6.
 
 1. **No Artificial Analysis key:** ask the user to create a free key at https://artificialanalysis.ai/api-key-management-redirect and store it with one of the commands in the README's Setup section. Never ask for the key in chat. If your host has a private secret prompt that delivers a file (T3 Code: `request_secret` with `delivery: "file"`), use it and copy the file to `~/.config/model-router/aa-api-key` (or `$XDG_CONFIG_HOME/model-router/aa-api-key` when that is set) with mode 600.
 2. **No `routes.json`:** `python3 ~/.agents/skills/model-router/setup_router.py init --providers P …` with the providers this host can reach. T3 Code: those `orchestrator_capabilities` lists (`claudeAgent`, `codex`, `cursor`, `opencode`, `antigravity`). Claude Code: `claudeAgent`. Codex, Cursor, OpenCode, Antigravity: its own provider. Ask the user only if unclear.

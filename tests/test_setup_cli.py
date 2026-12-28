@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 
 MR = Path(__file__).resolve().parent.parent
@@ -164,19 +165,28 @@ class SetupCliTest(unittest.TestCase):
             self.assertNotIn("usage", self.routes())
 
     def test_check_asks_about_logins_until_the_user_has_decided(self):
+        """It is a step of the setup, so `check` isn't "ready" before it: an agent stops there."""
+        def asked():
+            out = json.loads(self.run_setup("check", "--json").stdout)
+            return out, [x for x in out["todo"] if "saved login" in x]
         self.run_setup("init")
-        for provider, model in (("claudeAgent", "claude-opus-5-5"), ("codex", "gpt-6.2-astra")):
-            self.run_setup("mark", provider, model, "ok")
-        out = json.loads(self.run_setup("check", "--json").stdout)
-        self.assertEqual(out["usage"], {"logins": [], "unknown": "neutral"})
-        [note] = [n for n in out["notes"] if "saved login" in n]
-        self.assertIn("claude", note)
-        self.assertNotIn("antigravity", note)  # no working route draws on it
+        key = self.root / "config" / "model-router" / "aa-api-key"
+        key.parent.mkdir(parents=True)
+        key.write_text("made-up\n")
+        (self.root / "data").mkdir(exist_ok=True)
+        (self.root / "data/aa-latest.json").write_text(json.dumps(
+            {"tier": "free", "fetched_at": date.today().isoformat(), "data": []}))
+        self.run_setup("mark", "codex", "gpt-6.2-astra", "ok")
+        self.assertEqual((asked()[1], self.run_setup("check").returncode), ([], 0))  # Codex usage needs none: ready
+        self.run_setup("mark", "claudeAgent", "claude-opus-5-5", "ok")
+        out, [item] = asked()
+        self.assertEqual((out["usage"], out["ready"]), ({"logins": [], "unknown": "neutral"}, False))
+        self.assertIn("claude", item)
+        self.assertNotIn("antigravity", item)  # no working route draws on it
         for choice, logins, said in (("--deny", [], "none"), ("--allow", ["claude"], "claude")):
             self.run_setup("usage", choice, "claude")
-            out = json.loads(self.run_setup("check", "--json").stdout)
-            self.assertEqual(out["usage"]["logins"], logins)
-            self.assertFalse([n for n in out["notes"] if "saved login" in n], choice)
+            out, items = asked()
+            self.assertEqual((out["usage"]["logins"], items, out["ready"]), (logins, [], True))
             self.assertIn("saved logins opened to read usage: %s\n" % said, self.run_setup("check").stdout)
 
     def test_check_with_key_file(self):

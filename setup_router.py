@@ -211,8 +211,8 @@ def cmd_check(root: Path, as_json: bool) -> int:
         report["usage"] = {"logins": list(catalog.logins), "unknown": catalog.usage.get("unknown", UNKNOWN_USAGE[0])}
         needed = [s for s in LOGIN_SUBSCRIPTIONS if s in routed_pools(catalog)]
         if needed and "logins" not in catalog.usage:
-            notes.append("usage of %s is unknown: reading it opens your saved login. Allow or deny it: "
-                         "setup_router.py usage" % ", ".join(needed))
+            todo.append("decide whether the router may open your saved login to read usage of %s: setup_router.py "
+                        "usage shows each one, then --allow NAME or --deny NAME" % ", ".join(needed))
         pools = list(POOLS) + sorted({r.pool for m in catalog.models for r in m.routes if r.pool} - set(POOLS))
         for name in catalog.pools:
             if name not in pools:  # a misspelt pool's settings would do nothing

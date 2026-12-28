@@ -238,8 +238,9 @@ Or paste this setup prompt:
 ```text
 Set up the model-router skill: run `python3 ~/.agents/skills/model-router/setup_router.py check`,
 then follow the skill's Setup section until check prints "ready". Only include providers this
-session can reach, ping every route before marking it ok, and never ask me to paste an API key
-into the chat. Finish by showing the usage table and one sample pick.
+session can reach, ping every route before marking it ok, ask me which saved logins it may open,
+and never ask me to paste an API key into the chat. Finish by showing the usage table and one
+sample pick.
 ```
 
 The agent will:
@@ -261,7 +262,7 @@ python3 setup_router.py init --providers claudeAgent codex     # the providers y
 python3 setup_router.py list                                   # every route and its model id
 python3 setup_router.py mark claudeAgent claude-opus-5-5 ok    # repeat for each model you can use
 python3 refresh.py                                             # fetch the rankings
-python3 setup_router.py usage --allow claude                   # optional: logins it may open to read usage
+python3 setup_router.py usage --allow claude                   # or --deny: may it open this login to read usage?
 python3 setup_router.py check                                  # prints "ready" when done
 ```
 
