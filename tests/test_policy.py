@@ -387,6 +387,13 @@ class UsageLimitTests(unittest.TestCase):
         self.assertAlmostEqual(opus.pace, 0.2)
         self.assertTrue(opus.reason.endswith("claude pace 0.20"), opus.reason)
 
+    def test_a_scoped_limit_that_has_reset_is_not_named(self):
+        u = scoped_usage(0.10, 0.95)
+        later = u["claude"].windows[0].resets_at + 60
+        p = named_pick(self.routes, "fable", "hard", "t3", u, later)
+        self.assertNotIn("fable limit", p.reason)
+        self.assertFalse(p.near_limit)
+
     def test_critical_moves_off_a_model_near_its_scoped_limit(self):
         picks, _, _ = choose(CODING, "critical", self.cands("critical"), scoped_usage(0.10, 0.40), NOW, "t3")
         self.assertEqual(keys(picks), ["fable"])

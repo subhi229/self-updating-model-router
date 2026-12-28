@@ -193,6 +193,32 @@ class PickCliTest(unittest.TestCase):
         self.assertEqual(r.returncode, 7)
         self.assertIn("no AA data: run refresh.py first", r.stderr)
 
+    def test_a_refusal_names_the_host_file_that_cannot_be_used(self):
+        """It may be why the usage isn't known."""
+        self.set_catalog(usage={"unknown": "skip"})
+        self.host()
+        (self.root / "data/host-usage/claude-code.json").write_text("{")
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--exclude-subscription", "codex",
+                          "--exclude-subscription", "antigravity", "--exclude-subscription", "claude")
+        self.assertEqual((r.returncode, r.stdout), (7, ""))
+        self.assertIn("warning: data/host-usage/claude-code.json can't be used: not valid JSON\n", r.stderr)
+
+    def test_skip_runs_a_named_model_where_the_usage_is_known(self):
+        """The user named the model, not the plan. With no such route, or a named one, it still runs."""
+        self.set_usage(claude={"status": "unknown", "windows": [], "detail": "HTTP 500"},
+                       antigravity_claude_gpt={"windows": [window(0.7)]})
+
+        def pool(model):
+            r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", model, "--json")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)["picks"][0]["subscription"]
+        self.assertEqual(pool("opus-5.5"), "claude")  # neutral beats 70% used
+        self.set_catalog(usage={"unknown": "skip"})
+        self.assertEqual(pool("opus-5.5"), "antigravity-claude-gpt")
+        self.assertEqual(pool("claude:claude-opus-5-5"), "claude")
+        self.set_usage(antigravity_claude_gpt={"status": "unknown", "windows": [], "detail": "HTTP 500"})
+        self.assertEqual(pool("opus-5.5"), "claude")
+
     def test_council_flag(self):
         r = self.run_pick("--council", "--type", "analysis", "--difficulty", "hard", "--json")
         self.assertEqual(r.returncode, 0, r.stderr)

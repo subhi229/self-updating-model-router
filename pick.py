@@ -177,8 +177,11 @@ def main():
     if not (root / "routes.json").exists():
         fail(6, NOT_SET_UP)
     routes = load_or_exit(root / "routes.json")  # first: an invalid catalog is what the user has to fix
+    warnings = []
 
     def no_pick(code, msg):
+        for w in warnings:  # one may be the cause: a host file that can't be used
+            print("warning: " + w, file=sys.stderr)
         if routes.skips_unknown_usage:  # after 4 or 5 the caller may take a model whose usage nobody checked
             fail(7, msg + ". routes.json skips subscriptions whose usage isn't known, so don't use another model "
                           "instead.")
@@ -199,14 +202,15 @@ def main():
         if name not in known:
             ap.error("argument --exclude-subscription: invalid choice: %r (choose from %s)"
                      % (name, ", ".join(known)))
-    usage, warnings = load_usage(root, args.now, routes)
+    usage, problems = load_usage(root, args.now, routes)
+    warnings.extend(problems)
     task = TASK_TYPES[args.type]
     excl = () if args.model else tuple(args.exclude_subscription)
     # Only subscriptions this host can route to matter; a Claude-only setup shouldn't hear about Cursor.
     relevant = {pool_of(r) for m in routes.models for r in ok_routes(m, args.env, excl)}
     doubts = {p: doubt(usage.get(p), now) for p in list(POOLS) + route_pools if p in relevant}
     doubts = {p: why for p, why in doubts.items() if why}
-    skipped = doubts if routes.skips_unknown_usage and not args.model else {}
+    skipped = doubts if routes.skips_unknown_usage else {}
     # A council runs at hard unless asked for critical; labels show the difficulty actually used.
     difficulty = council_difficulty(args.difficulty) if args.council and not args.model else args.difficulty
 
@@ -228,7 +232,7 @@ def main():
     if args.model:
         try:
             picks = [named_pick(routes, args.model, difficulty, args.env, usage, now, aa_by_key=aa_by_key,
-                                effort=args.effort)]
+                                effort=args.effort, avoid=skipped)]
         except LookupError as e:
             fail(3, str(e))
         if picks[0].near_limit:
@@ -261,7 +265,7 @@ def main():
             no_pick(5, why)
 
     unknown = {p: why for p, why in doubts.items() if p not in usage or usage[p].status != "ok"}
-    if skipped:
+    if skipped and not args.model:
         warnings.append("usage not known, so left out: " + by_reason(skipped))
     elif unknown:
         warnings.append("usage unknown for " + by_reason(unknown))

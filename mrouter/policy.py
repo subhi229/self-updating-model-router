@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from datetime import date, timedelta
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Collection, Dict, List, Optional, Sequence, Tuple
 
 from .aa import EFFORTS, AAModel, effort_of, exact_name, vendor_of
 from .pace import NEUTRAL_PACE, SubscriptionUsage, about, near_limit, subscription_pace
@@ -97,12 +97,12 @@ class _Routed:
 
 def _usage_of(usage: Dict[str, SubscriptionUsage], route: Route, now: float) -> Tuple[float, str, bool, str]:
     """(pace, status, near limit, note) for the pool `route` draws from, counting any limit on its model alone
-    (Claude's Fable cap: a scope key its model id contains). Missing usage is neutral and unknown. The note names
-    that limit, and says when the figures are an estimate or old."""
+    (Claude's Fable cap: a scope key its model id contains) until it resets. Missing usage is neutral and unknown.
+    The note names that limit, and says when the figures are an estimate or old."""
     u = usage.get(pool_of(route))
     if u is None:
         return NEUTRAL_PACE, "unknown", False, ""
-    scoped = [(k, w) for k, ws in u.scoped.items() if k in route.model.lower() for w in ws]
+    scoped = [(k, w) for k, ws in u.scoped.items() if k in route.model.lower() for w in ws if w.resets_at > now]
     if scoped:
         u = replace(u, windows=u.windows + [w for _, w in scoped])
     notes = [f"{k} limit {w.used_fraction * 100:.0f}%" for k, w in scoped] + [about(u, now) if u.status == "ok" else ""]
@@ -685,10 +685,12 @@ def _resolve_name(routes: Routes, query: str, aa_by_key: Optional[Dict[str, AAMo
 
 
 def named_pick(routes: Routes, key: str, difficulty: str, env: str, usage: Dict[str, SubscriptionUsage],
-               now: float, aa_by_key: Optional[Dict[str, AAModel]] = None, effort: Optional[str] = None) -> Pick:
+               now: float, aa_by_key: Optional[Dict[str, AAModel]] = None, effort: Optional[str] = None,
+               avoid: Collection[str] = ()) -> Pick:
     """The user's named model, ignoring premium, scarce and AA data, at the difficulty's effort or `effort`.
     `key` may start with a provider prefix (`antigravity:claude-opus-5-5`) to use only that provider's routes.
-    Raises LookupError when unavailable."""
+    Routes that draw on a pool in `avoid` are used only when there is no other. Raises LookupError when
+    unavailable."""
     provider, query = _split_provider(key, sorted({r.provider for m in routes.models for r in m.routes}))
 
     def can_run(m: ModelEntry) -> bool:
@@ -699,7 +701,8 @@ def named_pick(routes: Routes, key: str, difficulty: str, env: str, usage: Dict[
     level = effort or EFFORT_FOR[difficulty]
     usable = model if provider is None else replace(model, routes=[r for r in model.routes
                                                                    if r.provider == provider])
-    route = best_route(usable, level, env, usage, now)
+    others = [r for r in ok_routes(usable, env) if pool_of(r) not in avoid]
+    route = best_route(replace(usable, routes=others) if others else usable, level, env, usage, now)
     if route is None:
         reason = _unavailable_reason(usable, env) if usable.routes else "no route"
         if provider is not None and not reason.startswith(provider):
