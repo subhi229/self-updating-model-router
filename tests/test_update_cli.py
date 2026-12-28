@@ -142,6 +142,7 @@ class ReviewedUpdateTest(UpdateCase):
         self.push_change("pick.py", "Read the Fable cap")
         r = self.run_update(self.skill)
         self.assertEqual((r.returncode, self.head(self.skill)), (7, before), r.stdout + r.stderr)
+        self.assertIn("automatic updates are off: %s" % (self.settings / "no-auto-update"), r.stdout)  # what to delete
 
 
 class AutomaticUpdateTest(UpdateCase):

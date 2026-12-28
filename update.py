@@ -61,15 +61,18 @@ def git(root, *args, timeout=60):
     return text[:-1] if text.endswith("\n") else text
 
 
-def auto_update_on(env=os.environ):
-    """True when the user turned automatic updates on. Not when the opt-out file of earlier versions is there too,
-    or when the folder can't be read."""
+def auto_updates_off(env=os.environ):
+    """Why new commits aren't applied by themselves, or "" when the user turned automatic updates on. A folder that
+    can't be read counts as off, and so does one that still has the opt-out file of earlier versions."""
+    off = "automatic updates are off"
     try:
         base = Path(env["XDG_CONFIG_HOME"]) if env.get("XDG_CONFIG_HOME") else Path.home() / ".config"
-        folder = base / "model-router"
-        return (folder / "auto-update").exists() and not (folder / "no-auto-update").exists()
+        opt_out = base / "model-router" / "no-auto-update"
+        if not (base / "model-router" / "auto-update").exists():
+            return off
+        return "%s: %s is still there" % (off, opt_out) if opt_out.exists() else ""
     except (OSError, RuntimeError, KeyError):
-        return False
+        return off
 
 
 def edited_files(root):
@@ -165,8 +168,9 @@ def update(root, check=False, commit=None):
         return not_applied("a git operation is unfinished or another git command is running: %s exists" % marker)
     if commit and commit not in dict(waiting):
         return not_applied("%s is not one of them" % commit, review)
-    if not commit and (check or not auto_update_on()):
-        return not_applied("--check" if check else "automatic updates are off", review)
+    off = "--check" if check else auto_updates_off()
+    if off and not commit:
+        return not_applied(off, review)
     target = commit or tip
     applied = commits_to(root, target)
     old = git(root, "rev-parse", "HEAD")
