@@ -15,22 +15,23 @@ sys.path.insert(0, str(ROOT))
 
 from dataclasses import replace  # noqa: E402
 
-from mrouter.pace import near_limit, subscription_pace  # noqa: E402
-from mrouter.routes import load_or_exit, routed_subscriptions  # noqa: E402
-from mrouter.usage_sources import POOLS, cached_usage, max_ages, with_pool_settings  # noqa: E402
+from mrouter.host_usage import current_usage  # noqa: E402
+from mrouter.pace import about, near_limit, subscription_pace  # noqa: E402
+from mrouter.routes import load_or_exit  # noqa: E402
+from mrouter.usage_sources import POOLS  # noqa: E402
 
 NOT_SET_UP = 'not set up: no routes.json. Say "set up the model router" or see README, Setup.'
 
 
 def line(name, u, now):
-    if u.status != "ok":
-        return "%-22s %-8s %s" % (name, u.status, u.detail)
-    parts = []
-    for w in u.windows:
-        d = datetime.fromtimestamp(w.resets_at, timezone.utc).strftime("%Y-%m-%d")
-        parts.append("%s %d%% (resets %s)" % (w.name, round(w.used_fraction * 100), d))
-    flag = "  NEAR LIMIT" if near_limit(u, now) else ""
-    return "%-22s %-8s pace %.2f  %s%s" % (name, u.status, subscription_pace(u, now), "  ".join(parts), flag)
+    figures = "  ".join("%s %d%% (resets %s)" % (
+        w.name, round(w.used_fraction * 100), datetime.fromtimestamp(w.resets_at, timezone.utc).strftime("%Y-%m-%d"))
+        for w in u.windows)
+    near, note = near_limit(u, now), about(u, now)
+    if u.status != "ok":  # the last figures seen count only while they are near the limit
+        return "%-22s %-8s %s%s" % (name, u.status, note, "  NEAR LIMIT, last seen: " + figures if near else "")
+    return "%-22s %-8s pace %.2f  %s%s%s" % (name, u.status, subscription_pace(u, now), figures,
+                                             "  (%s)" % note if note else "", "  NEAR LIMIT" if near else "")
 
 
 def table(res, now, extra_pools=()):
@@ -54,23 +55,22 @@ def main():
     ap.add_argument("--root", type=Path, default=ROOT)
     args = ap.parse_args()
     now = time.time()
-    # Only the subscriptions the catalog routes to are read, so before setup there is nothing to read: no login
-    # is opened and nothing is sent for a subscription the user never set up.
+    # Only the subscriptions the catalog routes to are read, so before setup there is nothing to read. A saved login
+    # is opened only for a subscription the user allowed (routes.json, `usage.logins`).
     catalog = args.root / "routes.json"
     if not catalog.exists():
         print(NOT_SET_UP, file=sys.stderr)
         sys.exit(6)
     routes = load_or_exit(catalog)
-    settings = routes.pools
-    res = cached_usage(args.root / "data" / "usage.json", now, refresh=args.refresh,
-                       only=routed_subscriptions(routes), max_age_by_pool=max_ages(settings))
-    res = with_pool_settings(res, settings)
+    res, problems = current_usage(args.root / "data", routes, now, refresh=args.refresh)
     if args.json:
         print(json.dumps({k: dict(asdict(v), pace=subscription_pace(v, now)) for k, v in res.items()}, indent=1))
     else:
         extra = sorted({r.pool for m in routes.models for r in m.routes if r.pool})
         for text in table(res, now, extra):
             print(text)
+    for text in problems:
+        print("note: " + text, file=sys.stderr if args.json else sys.stdout)
     sys.stdout.flush()
     os._exit(0)  # do not wait on hung reader threads
 

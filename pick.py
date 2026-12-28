@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Pick a model for delegated work. Usage: pick.py --type T --difficulty D [options]
 --faster, when the user asks for speed, moves the pick to a faster model and effort and says what it gives up.
-Exit codes: 0 ok, 3 named model unavailable or ambiguous, 4 no AA data, 5 no eligible candidates, 6 not set up."""
+Exit codes: 0 ok, 3 named model unavailable or ambiguous, 4 no AA data, 5 no eligible candidates, 6 not set up,
+7 instead of 4 or 5 when routes.json sets `usage.unknown` to skip: no pick, and no other model may stand in."""
 from __future__ import annotations
 
 import argparse
@@ -19,14 +20,14 @@ sys.path.insert(0, str(ROOT))
 
 from mrouter.aa import parse_models, read_saved  # noqa: E402
 from mrouter.files import locked  # noqa: E402
+from mrouter.host_usage import current_usage  # noqa: E402
 from mrouter.mapping import LOOKED_UP, to_look_up  # noqa: E402
-from mrouter.pace import subscription_pace  # noqa: E402
+from mrouter.pace import about, doubt, subscription_pace  # noqa: E402
 from mrouter.policy import (DIFFICULTIES, ENVS, choose, choose_faster, council, council_difficulty,  # noqa: E402
                             eligible, match_aa, match_efforts, named_pick, ok_routes)
-from mrouter.routes import LEVELS, load_or_exit, pool_of, routed_subscriptions  # noqa: E402
+from mrouter.routes import LEVELS, load_or_exit, pool_of  # noqa: E402
 from mrouter.scoring import TASK_TYPES  # noqa: E402
-from mrouter.usage_sources import (POOLS, POOLS_OF, SUBSCRIPTIONS, _from_dict, cached_usage,  # noqa: E402
-                                   max_ages, with_pool_settings)
+from mrouter.usage_sources import POOLS, POOLS_OF, SUBSCRIPTIONS, _from_dict  # noqa: E402
 
 STALE_DAYS = 14
 AUTO_REFRESH_DAYS = 1  # saved scores this old are fetched again before picking (4 AA requests)
@@ -45,16 +46,25 @@ def fail(code, msg):
     finish(code)
 
 
-def load_usage(root, now_arg, only, pool_settings):
-    path = root / "data" / "usage.json"
-    if now_arg is None:
-        usage = cached_usage(path, time.time(), only=only, max_age_by_pool=max_ages(pool_settings))
-    else:
-        try:  # tests: use the cache as-is, never refresh
-            usage = {k: _from_dict(v) for k, v in json.loads(path.read_text())["usage"].items()}
+def load_usage(root, now_arg, routes):
+    """(usage by pool, a line for each host file that can't be used)."""
+    def saved(_):  # tests: use the cache as-is, never refresh
+        try:
+            usage = json.loads((root / "data" / "usage.json").read_text())["usage"]
+            return {k: _from_dict(v) for k, v in usage.items()}
         except Exception:
-            usage = {}
-    return with_pool_settings(usage, pool_settings)
+            return {}
+    if now_arg is None:
+        return current_usage(root / "data", routes, time.time())
+    return current_usage(root / "data", routes, now_arg, own=saved)
+
+
+def by_reason(doubts):
+    """`{"cursor": "HTTP 500", ...}` as text, with the pools that share a reason together."""
+    pools = {}
+    for pool, why in doubts.items():
+        pools.setdefault(why, []).append(pool)
+    return "; ".join("%s (%s)" % (", ".join(names), why) for why, names in pools.items())
 
 
 def fetched_at(raw):
@@ -167,6 +177,12 @@ def main():
     if not (root / "routes.json").exists():
         fail(6, NOT_SET_UP)
     routes = load_or_exit(root / "routes.json")  # first: an invalid catalog is what the user has to fix
+
+    def no_pick(code, msg):
+        if routes.skips_unknown_usage:  # after 4 or 5 the caller may take a model whose usage nobody checked
+            fail(7, msg + ". routes.json skips subscriptions whose usage isn't known, so don't use another model "
+                          "instead.")
+        fail(code, msg)
     aa_path = root / "data" / "aa-latest.json"
     raw = read_saved(aa_path)
     may_refresh = args.now is None and not args.no_auto_refresh and not os.environ.get("MODEL_ROUTER_NO_AUTO_REFRESH")
@@ -176,20 +192,24 @@ def main():
                   file=sys.stderr)
         raw = read_saved(aa_path)  # this pick's fetch, or that of a pick started beside it
     if raw is None:
-        fail(4, "no AA data: run refresh.py first")
+        no_pick(4, "no AA data: run refresh.py first")
     route_pools = sorted({r.pool for m in routes.models for r in m.routes if r.pool})
     known = list(SUBSCRIPTIONS) + [p for ps in POOLS_OF.values() for p in ps] + route_pools
     for name in args.exclude_subscription:
         if name not in known:
             ap.error("argument --exclude-subscription: invalid choice: %r (choose from %s)"
                      % (name, ", ".join(known)))
-    usage = load_usage(root, args.now, routed_subscriptions(routes), routes.pools)
+    usage, warnings = load_usage(root, args.now, routes)
     task = TASK_TYPES[args.type]
-    excl = tuple(args.exclude_subscription)
+    excl = () if args.model else tuple(args.exclude_subscription)
+    # Only subscriptions this host can route to matter; a Claude-only setup shouldn't hear about Cursor.
+    relevant = {pool_of(r) for m in routes.models for r in ok_routes(m, args.env, excl)}
+    doubts = {p: doubt(usage.get(p), now) for p in list(POOLS) + route_pools if p in relevant}
+    doubts = {p: why for p, why in doubts.items() if why}
+    skipped = doubts if routes.skips_unknown_usage and not args.model else {}
     # A council runs at hard unless asked for critical; labels show the difficulty actually used.
     difficulty = council_difficulty(args.difficulty) if args.council and not args.model else args.difficulty
 
-    warnings = []
     fetched = str(raw.get("fetched_at", ""))[:10]
     days = data_age_days(raw, now)
     if days is None:
@@ -221,31 +241,36 @@ def main():
             warnings.append("%s takes %d tokens, fewer than --min-context %d"
                             % (named.name, named.context_tokens, args.min_context))
     else:
-        cands = eligible(task, difficulty, routes, aa_by_key, args.env, vision=args.vision,
-                         min_context=args.min_context, exclude_subscriptions=excl,
-                         efforts_by_key=match_efforts(routes, models))
-        if args.council:
-            picks, w = council(task, cands, usage, now, args.env, exclude_subscriptions=excl,
-                               difficulty=difficulty)
-        else:
-            picks, alternates, w = (choose_faster if args.faster else choose)(
+        efforts = match_efforts(routes, models)
+
+        def ranked(excl):
+            cands = eligible(task, difficulty, routes, aa_by_key, args.env, vision=args.vision,
+                             min_context=args.min_context, exclude_subscriptions=excl, efforts_by_key=efforts)
+            if args.council:
+                picks, w = council(task, cands, usage, now, args.env, exclude_subscriptions=excl,
+                                   difficulty=difficulty)
+                return picks, [], w
+            return (choose_faster if args.faster else choose)(
                 task, difficulty, cands, usage, now, args.env, count=args.count, exclude_subscriptions=excl)
+        picks, alternates, w = ranked(excl + tuple(skipped))
         warnings.extend(w)
         if not picks:
-            fail(5, "no eligible candidates for %s/%s" % (args.type, difficulty))
+            why = "no eligible candidates for %s/%s" % (args.type, difficulty)
+            if skipped and ranked(excl)[0]:
+                why += " among subscriptions whose usage is known; left out: " + by_reason(skipped)
+            no_pick(5, why)
 
-    # Only subscriptions this host can route to matter; a Claude-only setup shouldn't hear about Cursor.
-    relevant = {pool_of(r) for m in routes.models for r in ok_routes(m, args.env)}
-    unknown = [s for s in list(POOLS) + route_pools
-               if s in relevant and (s not in usage or usage[s].status != "ok")]
-    if unknown:
-        warnings.append("usage unknown for %s" % ", ".join(unknown))
+    unknown = {p: why for p, why in doubts.items() if p not in usage or usage[p].status != "ok"}
+    if skipped:
+        warnings.append("usage not known, so left out: " + by_reason(skipped))
+    elif unknown:
+        warnings.append("usage unknown for " + by_reason(unknown))
 
     if args.json:
         print(json.dumps({
             "task": args.type, "difficulty": difficulty, "env": args.env, "faster": args.faster,
             "picks": [asdict(p) for p in picks], "alternates": [asdict(p) for p in alternates],
-            "usage": {k: {"status": u.status, "pace": subscription_pace(u, now), "detail": u.detail}
+            "usage": {k: {"status": u.status, "pace": subscription_pace(u, now), "detail": about(u, now)}
                       for k, u in usage.items()},
             "aa_fetched": fetched, "warnings": warnings, "new_models": new}, indent=1))
     else:

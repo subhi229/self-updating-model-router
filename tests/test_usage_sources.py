@@ -1,13 +1,16 @@
 import json
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
 
+from mrouter import login_usage
 from mrouter import usage_sources as us
-from mrouter.pace import SubscriptionUsage, Window
+from mrouter.pace import SubscriptionUsage, Window, near_limit
 
 FIX = Path(__file__).parent / "fixtures"
 
@@ -66,6 +69,13 @@ class CodexTest(unittest.TestCase):
             u = us.read_codex(us.codex_session_dirs({"CODEX_HOME": d}), now)
         self.assertEqual((u.status, [w.used_fraction for w in u.windows]), ("ok", [0.40]))
 
+    def test_read_codex_says_when_the_reading_was_taken(self):
+        now = float(int(time.time()))
+        with tempfile.TemporaryDirectory() as d:
+            self.session(Path(d) / "rollout-a.jsonl", now - 13 * 86400, 40.0, ms=0)
+            u = us.read_codex(Path(d), now)
+        self.assertEqual((u.status, u.observed_at, u.read_at), ("ok", now - 13 * 86400, now))
+
     def test_read_codex_takes_the_newest_reading_not_the_newest_file(self):
         now = time.time()
         with tempfile.TemporaryDirectory() as d:
@@ -104,6 +114,47 @@ class UnsupportedTest(unittest.TestCase):
         u = us.read_cursor(1.0)
         self.assertEqual(u.status, "unknown")
         self.assertTrue(u.detail.startswith("not supported:"))
+
+
+class LoginGateTest(unittest.TestCase):
+    """Reading Claude, OpenCode Go or Antigravity usage opens a saved login, so each needs the user's permission."""
+
+    def test_without_permission_the_login_code_is_not_even_loaded(self):
+        code = ("import sys, time; from mrouter import usage_sources as us\n"
+                "got = us.read_all(time.time(), only=set(us.LOGIN_SUBSCRIPTIONS))\n"
+                "assert {u.status for u in got.values()} == {'unknown'}, got\n"
+                "assert {u.detail for u in got.values()} == {us.LOGIN_OFF}, got\n"
+                "print(' '.join(sorted(got)), 'mrouter.login_usage' in sys.modules)")
+        r = subprocess.run([sys.executable, "-c", code], cwd=Path(__file__).resolve().parent.parent,
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.stdout.split(), ["antigravity-claude-gpt", "antigravity-gemini", "claude", "opencode-go",
+                                            "False"], r.stderr)
+
+    def test_only_the_allowed_subscriptions_get_their_reader(self):
+        readers = us.default_readers(("claude",))
+        self.assertIs(readers["claude"], login_usage.READERS["claude"])
+        for name in ("opencode-go", "antigravity"):
+            self.assertIsNot(readers[name], login_usage.READERS[name])
+        self.assertEqual(set(login_usage.READERS), set(us.LOGIN_SUBSCRIPTIONS))
+        self.assertEqual(set(readers), set(us.SUBSCRIPTIONS))
+
+    def test_a_changed_permission_is_not_answered_from_the_cache(self):
+        calls = []
+
+        def reader(now, only=None):
+            calls.append(only)
+            return {"claude": ok("claude")(now)}
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "usage.json"
+            for t, key in ((1000.0, ("claude",)), (1010.0, ("claude",)), (1020.0, ()), (1030.0, ())):
+                us.cached_usage(p, t, reader=reader, only={"claude"}, key=key)
+            self.assertEqual(len(calls), 2)  # read again once, when the permission went
+            # A cache from a version that had no permissions holds readings made without one.
+            old = json.loads(p.read_text())
+            del old["key"]
+            p.write_text(json.dumps(old))
+            us.cached_usage(p, 1040.0, reader=reader, only={"claude"}, key=())
+            self.assertEqual(len(calls), 3)
 
 
 class ReadAllTest(unittest.TestCase):
@@ -252,6 +303,52 @@ class CacheTest(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             us.cached_usage(p, 1100.0 + us.USAGE_TTL_S + 1, reader=reader)
             self.assertEqual(len(calls), 3)
+
+    def test_cache_keeps_when_a_figure_was_current_and_whether_it_is_an_estimate(self):
+        def reader(now, only=None):
+            return {"codex": SubscriptionUsage("codex", "ok", [], "", now, estimated=True, observed_at=500.0)}
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "usage.json"
+            us.cached_usage(p, 1000.0, reader=reader, only={"codex"})
+            u = us.cached_usage(p, 1010.0, reader=None, only={"codex"})["codex"]  # must come from the cache
+        self.assertEqual((u.observed_at, u.estimated), (500.0, True))
+
+
+class FailedReadTest(unittest.TestCase):
+    """A read that fails resets nothing: a plan last seen near its limit is near it until that window resets."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = Path(tmp.name) / "usage.json"
+        self.full = [Window("5h", 0.99, 18000, 2500.0), Window("weekly", 0.97, 604800, 9000.0)]
+        self.read(1000.0, SubscriptionUsage("claude", "ok", self.full, "", 1000.0, scoped={"fable": self.full}))
+
+    def read(self, now, answer=None, **more):
+        failed = SubscriptionUsage("claude", "unknown", [], "HTTP 429", now)
+        return us.cached_usage(self.path, now, reader=lambda now, only=None: {"claude": answer or failed},
+                               only={"claude"}, **more)["claude"]
+
+    def test_the_limit_holds_through_failed_reads_until_it_resets(self):
+        for now, left in ((2000.0, self.full), (3000.0, self.full[1:]), (4000.0, self.full[1:])):
+            u = self.read(now)
+            self.assertEqual((u.status, u.detail, u.read_at), ("unknown", "HTTP 429", now))
+            self.assertEqual((u.windows, u.scoped), (left, {"fable": left}))
+            self.assertTrue(near_limit(u, now))
+        u = self.read(9500.0)
+        self.assertEqual((u.windows, u.scoped, near_limit(u, 9500.0)), ([], {}, False))
+
+    def test_on_every_way_a_reading_is_replaced(self):
+        for why, more in (("asked for", {"refresh": True}), ("its own max age", {"max_age_by_pool": {"claude": 5}}),
+                          ("its login is no longer allowed", {"key": ("codex",)})):
+            with self.subTest(why):
+                self.setUp()
+                u = self.read(1010.0, **more)
+                self.assertEqual((u.status, u.windows), ("unknown", self.full))
+
+    def test_a_new_reading_replaces_it(self):
+        fresh = SubscriptionUsage("claude", "ok", [Window("weekly", 0.01, 604800, 700000.0)], "", 2000.0)
+        self.assertEqual(self.read(2000.0, fresh).windows, fresh.windows)
 
 
 if __name__ == "__main__":

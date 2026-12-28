@@ -6,7 +6,7 @@ import re
 import sys
 from dataclasses import MISSING, asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from .aa import EFFORTS
 from .files import write_atomic
@@ -23,6 +23,11 @@ _SUBSCRIPTIONS = {
     "opencode": "opencode-go",
     "antigravity": "antigravity",
 }
+# Subscriptions whose usage can't be read without opening a saved login or key. The router opens one only when
+# routes.json names it (`usage.logins`).
+LOGIN_SUBSCRIPTIONS = ("claude", "opencode-go", "antigravity")
+# What a ranked pick does with a subscription whose usage is unknown: count it as neutral, or leave it out.
+UNKNOWN_USAGE = ("neutral", "skip")
 
 
 @dataclass
@@ -61,6 +66,17 @@ class Routes:
     # Per-pool settings: `near_limit` (the share of a window that counts as near the limit, default 0.9) and
     # `max_age_s` (how old a cached usage reading may be, default 15 minutes).
     pools: Dict[str, Dict[str, float]] = field(default_factory=dict)
+    # How usage is read: `logins` (the LOGIN_SUBSCRIPTIONS the user allowed, default none) and `unknown` (one of
+    # UNKNOWN_USAGE, default neutral).
+    usage: Dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def logins(self) -> Tuple[str, ...]:
+        return tuple(s for s in LOGIN_SUBSCRIPTIONS if s in self.usage.get("logins", ()))
+
+    @property
+    def skips_unknown_usage(self) -> bool:
+        return self.usage.get("unknown") == "skip"
 
 
 class RoutesError(ValueError):
@@ -135,6 +151,25 @@ def _check_pools(pools: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def _check_usage(usage: Any) -> Optional[str]:
+    """What is wrong with the `usage` settings, or None. An unknown name is an error: a misspelt safety setting would
+    otherwise pass for one that is on."""
+    if not isinstance(usage, dict):
+        return "usage must be an object of settings"
+    unknown = sorted(set(usage) - {"logins", "unknown"})
+    if unknown:
+        return "usage: unknown setting %s (settings: logins, unknown)" % ", ".join(unknown)
+    logins = usage.get("logins", [])
+    if not (isinstance(logins, list) and all(isinstance(s, str) for s in logins)):
+        return "usage: logins must be a list of subscriptions"
+    other = [s for s in logins if s not in LOGIN_SUBSCRIPTIONS]
+    if other:
+        return "usage: logins can't include %s (choose from %s)" % (", ".join(other), ", ".join(LOGIN_SUBSCRIPTIONS))
+    if usage.get("unknown", UNKNOWN_USAGE[0]) not in UNKNOWN_USAGE:
+        return "usage: unknown must be %s" % " or ".join(UNKNOWN_USAGE)
+    return None
+
+
 def _driver(provider: str) -> str:
     """The built-in provider a route runs on: itself, or the one a second account's instance id starts with
     (`cursor_1a2b` runs on cursor), so a second account keeps its provider's rules."""
@@ -179,6 +214,9 @@ def load_routes(path: Path) -> Routes:
     problem = _check_pools(data.get("pools", {}))
     if problem:
         raise RoutesError("pools: " + problem)
+    problem = _check_usage(data.get("usage", {}))
+    if problem:
+        raise RoutesError(problem)
     models, keys = [], set()
     for i, raw in enumerate(data["models"]):
         key = raw.get("key") if isinstance(raw, dict) else None
@@ -203,7 +241,8 @@ def load_routes(path: Path) -> Routes:
             raise RoutesError("%s: %s" % (where, problem))
         keys.add(m.key)
         models.append(m)
-    return Routes(models=models, never_route=data["never_route"], pools=data.get("pools", {}))
+    return Routes(models=models, never_route=data["never_route"], pools=data.get("pools", {}),
+                  usage=data.get("usage", {}))
 
 
 def load_or_exit(path: Path) -> Routes:
@@ -218,8 +257,9 @@ def load_or_exit(path: Path) -> Routes:
 
 def save_routes(routes: Routes, path: Path) -> None:
     data = asdict(routes)
-    if not data["pools"]:
-        del data["pools"]
+    for settings in ("pools", "usage"):
+        if not data[settings]:
+            del data[settings]
     for m in data["models"]:
         for r in m["routes"]:
             if not r["pool"]:

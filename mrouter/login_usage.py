@@ -1,5 +1,5 @@
 """Usage readers that open a saved login or key: Claude, OpenCode Go and Antigravity. Everything in the router that
-touches a provider's login is in this file."""
+touches a provider's login is in this file, which is loaded only when routes.json allows one (`usage.logins`)."""
 from __future__ import annotations
 
 import json
@@ -253,3 +253,11 @@ def read_antigravity(now: float, token_lookup: Optional[Callable[[float], Option
         return all_unknown("Antigravity sign-in rejected" if e.code in (401, 403) else "HTTP %d" % e.code)
     except Exception as e:
         return all_unknown("read failed: %s" % type(e).__name__)
+
+
+# One per LOGIN_SUBSCRIPTIONS name. `usage_sources.default_readers` uses only those the user allowed.
+READERS = {
+    "claude": read_claude,
+    "opencode-go": lambda now: read_opencode_go(DEFAULT_SETTINGS, now),
+    "antigravity": read_antigravity,
+}

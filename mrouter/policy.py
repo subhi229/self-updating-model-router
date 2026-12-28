@@ -6,7 +6,7 @@ from datetime import date, timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from .aa import EFFORTS, AAModel, effort_of, exact_name, vendor_of
-from .pace import NEUTRAL_PACE, SubscriptionUsage, near_limit, subscription_pace
+from .pace import NEUTRAL_PACE, SubscriptionUsage, about, near_limit, subscription_pace
 from .routes import LEVELS, ModelEntry, Route, Routes, effort_value, options_for, pool_of, subscription_of
 from .scoring import TaskType, elo_range, task_score
 
@@ -97,15 +97,16 @@ class _Routed:
 
 def _usage_of(usage: Dict[str, SubscriptionUsage], route: Route, now: float) -> Tuple[float, str, bool, str]:
     """(pace, status, near limit, note) for the pool `route` draws from, counting any limit on its model alone
-    (Claude's Fable cap: a scope key its model id contains). Missing usage is neutral and unknown."""
+    (Claude's Fable cap: a scope key its model id contains). Missing usage is neutral and unknown. The note names
+    that limit, and says when the figures are an estimate or old."""
     u = usage.get(pool_of(route))
     if u is None:
         return NEUTRAL_PACE, "unknown", False, ""
     scoped = [(k, w) for k, ws in u.scoped.items() if k in route.model.lower() for w in ws]
     if scoped:
         u = replace(u, windows=u.windows + [w for _, w in scoped])
-    note = ", ".join(f"{k} limit {w.used_fraction * 100:.0f}%" for k, w in scoped)
-    return subscription_pace(u, now), u.status, near_limit(u, now), note
+    notes = [f"{k} limit {w.used_fraction * 100:.0f}%" for k, w in scoped] + [about(u, now) if u.status == "ok" else ""]
+    return subscription_pace(u, now), u.status, near_limit(u, now), ", ".join(n for n in notes if n)
 
 
 def rows_by_name(aa_models: List[AAModel]) -> Dict[str, List[AAModel]]:

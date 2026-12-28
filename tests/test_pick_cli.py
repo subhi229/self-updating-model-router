@@ -106,6 +106,92 @@ class PickCliTest(unittest.TestCase):
         self.assertEqual(len(unknown), 1, out["warnings"])
         self.assertIn("cursor", unknown[0])
         self.assertNotIn("antigravity", unknown[0])  # both pools have usage in the fixture
+        self.assertEqual(unknown[0], "usage unknown for cursor (no reader); opencode-go (not read)")
+
+    def set_usage(self, **pools):
+        """Change the saved usage of `pools` (opencode_go: opencode-go)."""
+        path = self.root / "data/usage.json"
+        data = json.loads(path.read_text())
+        for name, more in pools.items():
+            pool = name.replace("_", "-")
+            base = {"subscription": pool, "status": "ok", "windows": [window(0.3)], "detail": "",
+                    "read_at": FETCHED_EPOCH}
+            data["usage"][pool] = dict(base, **more)
+        path.write_text(json.dumps(data))
+
+    def set_catalog(self, **settings):
+        path = self.root / "routes.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), **settings)))
+
+    def host(self, **pools):
+        folder = self.root / "data" / "host-usage"
+        folder.mkdir(exist_ok=True)
+        (folder / "host.json").write_text(json.dumps({"version": 1, "pools": pools}))
+
+    def test_a_reading_from_the_host_counts(self):
+        left = {"remaining": 0.4, "window_minutes": 10080, "resets_at": FETCHED_EPOCH + 3 * 86400}
+        self.host(cursor={"observed_at": FETCHED_EPOCH + 3500, "windows": [left]})
+        (self.root / "data/host-usage/half.json").write_text("{")
+        out = json.loads(self.run_pick("--type", "coding", "--difficulty", "hard", "--json").stdout)
+        self.assertEqual((out["usage"]["cursor"]["status"], out["usage"]["cursor"]["detail"]),
+                         ("ok", "host reading, estimated"))
+        self.assertIn("usage unknown for opencode-go (not read)", out["warnings"])
+        self.assertIn("data/host-usage/half.json can't be used: not valid JSON", out["warnings"])
+
+    def test_a_pick_says_what_its_usage_figure_rests_on(self):
+        self.set_usage(codex={"observed_at": FETCHED_EPOCH - 2 * 86400}, claude={"estimated": True})
+        for model, said in (("codex:gpt-6.2-astra", "codex pace 0.52 (read 2 days ago)"),
+                            ("claude:claude-opus-5-5", "claude pace 0.52 (estimated)")):
+            r = self.run_pick("--type", "coding", "--difficulty", "hard", "--model", model)
+            self.assertIn("; " + said, r.stdout.splitlines()[0])
+
+    def pools_of(self, *args):
+        """(subscriptions of the picks, warnings) of a run that asks for more picks than there are."""
+        r = self.run_pick("--type", "coding", "--difficulty", "quick", "--count", "12", "--json", *args)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = json.loads(r.stdout)
+        return {p["subscription"] for p in out["picks"] + out["alternates"]}, out["warnings"]
+
+    def test_skip_leaves_out_subscriptions_whose_usage_is_not_known(self):
+        self.set_usage(claude={"estimated": True}, codex={"observed_at": FETCHED_EPOCH - 9 * 86400, "windows": [
+            dict(window(0.3), resets_at=FETCHED_EPOCH - 2 * 86400)]})
+        everything, _ = self.pools_of()
+        self.assertTrue({"claude", "codex", "cursor", "opencode-go"} <= everything, everything)
+        self.set_catalog(usage={"unknown": "skip"})
+        known, warnings = self.pools_of()
+        self.assertEqual(known, {"antigravity-gemini", "antigravity-claude-gpt"})
+        self.assertIn("usage not known, so left out: claude (an estimate); codex (read 9 days ago, before its limits "
+                      "reset); cursor (no reader); opencode-go (not read)", warnings)
+        self.assertFalse([w for w in warnings if w.startswith("usage unknown")], warnings)
+        _, warnings = self.pools_of("--exclude-subscription", "cursor")
+        self.assertNotIn("cursor", " ".join(warnings))  # the user left it out, not the router
+
+    def test_skip_refuses_when_no_subscriptions_usage_is_known(self):
+        unknown = {"status": "unknown", "windows": [], "detail": "HTTP 500"}
+        self.set_usage(claude=unknown, codex=unknown, antigravity_gemini=unknown, antigravity_claude_gpt=unknown)
+        args = ("--type", "coding", "--difficulty", "hard")
+        self.assertEqual(self.run_pick(*args).returncode, 0)  # neutral, the default
+        self.set_catalog(usage={"unknown": "skip"})
+        for more in ((), ("--council",)):
+            r = self.run_pick(*args, *more)
+            self.assertEqual((r.returncode, r.stdout), (7, ""), r.stderr)
+            self.assertIn("claude, codex, antigravity-gemini, antigravity-claude-gpt (HTTP 500)", r.stderr)
+            self.assertIn("don't use another model instead", r.stderr)
+        r = self.run_pick(*args, "--model", "claude:claude-opus-5-5", "--json")  # the user's own choice stands
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue([w for w in json.loads(r.stdout)["warnings"] if w.startswith("usage unknown for claude")])
+
+    def test_skip_never_ends_in_a_code_that_allows_another_model(self):
+        """Exits 4 and 5 send the caller to the scorecard, whose models nobody checked the usage of."""
+        self.set_catalog(usage={"unknown": "skip"})
+        r = self.run_pick("--type", "coding", "--difficulty", "hard", "--min-context", "99000000")
+        self.assertEqual(r.returncode, 7)
+        self.assertIn("no eligible candidates for coding/hard", r.stderr)
+        self.assertNotIn("left out", r.stderr)  # the filter left nothing, not the unknown usage
+        (self.root / "data/aa-latest.json").unlink()
+        r = self.run_pick("--type", "coding", "--difficulty", "hard")
+        self.assertEqual(r.returncode, 7)
+        self.assertIn("no AA data: run refresh.py first", r.stderr)
 
     def test_council_flag(self):
         r = self.run_pick("--council", "--type", "analysis", "--difficulty", "hard", "--json")
@@ -619,7 +705,7 @@ class AutoRefreshCliTest(unittest.TestCase):
         usage = {n: {"subscription": n, "status": "ok", "detail": "", "read_at": now,
                      "windows": [{"name": "weekly", "used_fraction": 0.3, "window_seconds": 604800,
                                   "resets_at": now + 3 * 86400}]} for n in names}
-        (self.root / "data/usage.json").write_text(json.dumps({"read_at": now, "usage": usage}))
+        (self.root / "data/usage.json").write_text(json.dumps({"read_at": now, "key": [], "usage": usage}))
 
     def run_pick(self, *args, **env):
         base = {k: v for k, v in os.environ.items() if k != "MODEL_ROUTER_NO_AUTO_REFRESH"}

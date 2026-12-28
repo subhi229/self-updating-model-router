@@ -106,6 +106,19 @@ class RoutesTest(unittest.TestCase):
             self.assertNotIn("pools", saved)
             self.assertFalse(any("pool" in r for m in saved["models"] for r in m["routes"]))
 
+    def test_usage_settings_round_trip_and_nothing_is_allowed_by_default(self):
+        data = json.loads(ROUTES_JSON.read_text())
+        with tempfile.TemporaryDirectory() as d:
+            src, out = Path(d) / "in.json", Path(d) / "out.json"
+            for usage, logins, skips in (({"logins": ["claude"], "unknown": "skip"}, ("claude",), True),
+                                         ({"logins": [], "unknown": "neutral"}, (), False)):
+                src.write_text(json.dumps(dict(data, usage=usage)))
+                routes = load_routes(src)
+                self.assertEqual((routes.logins, routes.skips_unknown_usage), (logins, skips))
+                save_routes(routes, out)
+                self.assertEqual(json.loads(out.read_text())["usage"], usage)  # an empty list is an answer: kept
+        self.assertEqual((_all().logins, _all().skips_unknown_usage), ((), False))
+
     def test_options_for(self):
         self.assertEqual(options_for(_route("antigravity", "claude-opus-5-5"), "max"),
                          {"thought_level": "high"})
@@ -266,6 +279,20 @@ class InvalidCatalogTest(unittest.TestCase):
         self.assertEqual(self.error(), "pools: claude max_age_s must be a number")
         self.data["pools"] = {"claude": 60}
         self.assertEqual(self.error(), "pools: claude must be an object of settings")
+
+    def test_usage_settings_that_would_do_nothing_are_errors(self):
+        # A misspelt safety setting must not pass for one that is on.
+        for usage, said in (
+                ([], "usage must be an object of settings"),
+                ({"unkown": "skip"}, "usage: unknown setting unkown (settings: logins, unknown)"),
+                ({"unknown": "refuse"}, "usage: unknown must be neutral or skip"),
+                ({"unknown": ["skip"]}, "usage: unknown must be neutral or skip"),
+                ({"logins": "claude"}, "usage: logins must be a list of subscriptions"),
+                ({"logins": ["claude", 3]}, "usage: logins must be a list of subscriptions"),
+                ({"logins": ["codex"]}, "usage: logins can't include codex (choose from claude, opencode-go, "
+                                        "antigravity)")):
+            self.data["usage"] = usage
+            self.assertEqual(self.error(), said)
 
 
 class NeverRouteTest(unittest.TestCase):

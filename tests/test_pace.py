@@ -1,6 +1,6 @@
 import unittest
 
-from mrouter.pace import (SubscriptionUsage, Window, effective_used, near_limit,
+from mrouter.pace import (SubscriptionUsage, Window, about, doubt, effective_used, near_limit,
                           subscription_pace, window_pace)
 
 WEEK = 10080 * 60
@@ -41,6 +41,30 @@ class PaceTest(unittest.TestCase):
         small = SubscriptionUsage("x", "ok", [win(0.62, 0.5)], "", self.now, near_at=0.6)
         self.assertTrue(near_limit(small, self.now))
         self.assertFalse(near_limit(SubscriptionUsage("x", "ok", [win(0.62, 0.5)], "", self.now), self.now))
+
+    def reading(self, status="ok", windows=None, detail="", read_at=None, **more):
+        return SubscriptionUsage("x", status, [win(0.3, 0.5)] if windows is None else windows, detail,
+                                 self.now if read_at is None else read_at, **more)
+
+    def test_doubt_says_why_a_reading_does_not_tell_what_is_left(self):
+        self.assertEqual(doubt(self.reading(), self.now), "")
+        self.assertEqual(doubt(None, self.now), "not read")
+        self.assertEqual(doubt(self.reading("unknown", [], "HTTP 500"), self.now), "HTTP 500")
+        self.assertEqual(doubt(self.reading(estimated=True), self.now), "an estimate")
+
+    def test_an_old_reading_is_in_doubt_once_all_its_windows_have_reset(self):
+        weekly = Window("weekly", 0.4, WEEK, self.now + 3600)
+        old = self.reading(windows=[Window("5h", 0.9, 18000, self.now - 3600), weekly],
+                           observed_at=self.now - 6 * 86400)
+        self.assertEqual(doubt(old, self.now), "")  # at least 40% of a week still open is used
+        self.assertEqual(doubt(old, self.now + 7200), "read 6 days ago, before its limits reset")
+
+    def test_about_says_what_a_figure_rests_on(self):
+        self.assertEqual(about(self.reading(), self.now), "")
+        self.assertEqual(about(self.reading(observed_at=self.now - 1800), self.now), "")  # not worth a word
+        self.assertEqual(about(self.reading(detail="host reading", estimated=True, read_at=self.now - 7200), self.now),
+                         "host reading, estimated, read 2 h ago")
+        self.assertEqual(about(self.reading("unknown", [], "HTTP 500", self.now - 7200), self.now), "HTTP 500")
 
 
 if __name__ == "__main__":
