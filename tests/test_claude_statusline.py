@@ -62,6 +62,16 @@ class ClaudeStatusLineTest(unittest.TestCase):
         self.run_line("active", rate_limits=self.limits(seven_day=61), idle_s=-1)  # its next reply does
         self.assertAlmostEqual(self.reading().windows[1].used_fraction, 0.61)
 
+    def test_a_reading_dated_ahead_is_replaced(self):
+        """Saved while the clock was wrong: kept, it would refuse every reading until that date."""
+        self.run_line(rate_limits=self.limits(seven_day=60))
+        path = self.root / "data/host-usage/claude-code.json"
+        saved = json.loads(path.read_text())
+        saved["pools"]["claude"]["observed_at"] = self.now + 86400
+        path.write_text(json.dumps(saved))
+        self.run_line(rate_limits=self.limits(seven_day=61))
+        self.assertAlmostEqual(self.reading().windows[1].used_fraction, 0.61)
+
     def test_a_limit_that_has_reset_since_does_not_cost_the_reading_the_others(self):
         """A session left past its 5-hour reset still passes that window on. The figures are no newer than the
         reset, whatever has touched the transcript since."""

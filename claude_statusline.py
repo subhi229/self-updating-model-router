@@ -41,10 +41,11 @@ def replied_at(session, now):
         return now
 
 
-def save(path, observed_at, windows):
-    """Save the reading, unless another session already saved a newer one."""
+def save(path, observed_at, windows, now):
+    """Save the reading, unless another session already saved a newer one. One dated ahead was saved by a wrong
+    clock."""
     try:
-        if json.loads(path.read_text())["pools"]["claude"]["observed_at"] > observed_at:
+        if now >= json.loads(path.read_text())["pools"]["claude"]["observed_at"] > observed_at:
             return
     except (OSError, ValueError, KeyError, TypeError):
         pass
@@ -67,7 +68,7 @@ def main():
         observed_at = min([replied_at(session, now)] + [resets for _, _, _, resets in limits])
         save(root / "data" / FOLDER / "claude-code.json", observed_at, [
             {"remaining": max(0.0, 1 - used / 100), "window_minutes": minutes, "resets_at": resets}
-            for _, minutes, used, resets in limits])
+            for _, minutes, used, resets in limits], now)
     print("  ".join([str((session.get("model") or {}).get("display_name") or "Claude")]
                     + ["%s %.0f%%" % (name, used) for name, _, used, resets in limits if resets > now]))
 
