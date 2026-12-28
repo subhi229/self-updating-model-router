@@ -144,7 +144,7 @@ A small pool can run dry mid-task before it reaches 90%. Set its own threshold, 
 
 ### Your logins stay closed until you allow them
 
-Reading Claude, OpenCode Go or Antigravity usage opens a login saved on your computer, so each one is off until you allow it. Setup asks you. To see what each login is and where it is sent, or to change your mind:
+Reading Claude, OpenCode Go or Antigravity usage opens a login saved on your computer, so each one is off until you allow it. Setup asks you. **Balancing a plan depends on this:** while its usage is unknown, the router can't tell that it is under-used, or move work away when it runs low. To see what each login is and where it is sent, or to change your mind:
 
 ```bash
 python3 ~/.agents/skills/model-router/setup_router.py usage
@@ -443,7 +443,7 @@ If you have edited or committed files in the folder, nothing is applied: the mes
 mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/model-router" && touch "${XDG_CONFIG_HOME:-$HOME/.config}/model-router/auto-update"
 ```
 
-**Installed before 2026-12-28?** Earlier versions read your usage with saved logins and updated themselves without asking. After the update to this version both are off until you allow them: run `setup_router.py usage` for the logins, and create the file above for automatic updates. A copy from before 2026-12-17 has no `update.py`, so update it once with git:
+**Installed before 2026-12-28?** Earlier versions read your usage with saved logins and updated themselves without asking. After the update to this version both are off until you allow them. To get back the balancing you had, allow the logins: `python3 ~/.agents/skills/model-router/setup_router.py usage --allow claude opencode-go antigravity`. For automatic updates, create the file above. A copy from before 2026-12-17 has no `update.py`, so update it once with git:
 
 ```bash
 git -C ~/.agents/skills/model-router pull --ff-only

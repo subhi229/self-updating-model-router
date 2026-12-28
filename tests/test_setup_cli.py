@@ -145,6 +145,8 @@ class SetupCliTest(unittest.TestCase):
             self.assertIn(" off ", rows[name])
             self.assertIn(host, rows[name])
         self.assertEqual(self.routes(), before)  # looking changes nothing
+        cost = "While one is off, the router can't balance that plan"
+        self.assertIn(cost, self.run_setup("usage").stdout)
 
     def test_usage_allows_and_denies_logins(self):
         self.run_setup("init")

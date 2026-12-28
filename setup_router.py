@@ -131,7 +131,8 @@ def cmd_usage(root: Path, allow, deny, unknown) -> int:
     print("Saved logins the router may open to read how much of a plan is left:")
     for s in LOGIN_SUBSCRIPTIONS:
         print("  %-11s  %-7s  %s, sent to %s" % ((s, "allowed" if s in routes.logins else "off") + LOGIN_USE[s]))
-    print("Change it: setup_router.py usage --allow NAME ... or --deny NAME ...\n"
+    print("While one is off, the router can't balance that plan with the others, or move work away when it runs low.\n"
+          "Change it: setup_router.py usage --allow NAME ... or --deny NAME ...\n"
           "Codex needs no login: its usage is in its logs on this computer.\n"
           "Another program can supply any plan's usage instead: docs/usage-sources.md, Readings from the host.")
     print("When usage is unknown: %s" % (
