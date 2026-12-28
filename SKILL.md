@@ -69,7 +69,7 @@ Exit codes:
 - **4** no AA data → Fallback.
 - **5** no eligible candidates → Fallback, unless `--vision`, `--min-context` or `--exclude-subscription` was used: then tell the user no model meets those filters and report the task blocked. A rerun from On failure step 3 follows that step instead.
 - **6** not set up → run Setup, or tell the user to say "set up the model router".
-- **7** refused: `routes.json` is set to skip subscriptions whose usage isn't known, and nothing else can take the task → tell the user the message and report the task blocked. No Fallback, no default model, no model of your choosing. The user can name a model (`--model`), allow a login, or change the setting.
+- **7** refused: `routes.json` is set to skip subscriptions whose usage isn't known, and nothing else can take the task → tell the user the message and report the task blocked. No Fallback, no default model, no model of your choosing. The user can name a model (`--model`), allow a login, or change the setting. A rerun from On failure step 3 follows that step instead.
 
 Old-data or synthetic-data warning: tell the user, suggest "refresh the router", don't block.
 
@@ -101,6 +101,8 @@ Before delegating, print each pick line verbatim as one line, prefixed `Routing:
 
 ## On failure
 
+If `routes.json` contains `"unknown": "skip"`, a rerun with `--model` below is your choice, not the user's: when its pick line says `(unknown)` or `estimated`, don't use that pick, and report the task blocked.
+
 1. Retry once one effort step up: rerun with `--model PROVIDER:T3_MODEL --effort NEXT`, from the pick's `--json` fields `provider`, `t3_model` and `next_level` (the next level that changes the options). Skip on rate-limit or quota errors, or when `next_level` is null.
 2. If the user named the model: stop and report the task blocked. Never move to an alternate.
 3. Otherwise rerun the original command with `--exclude-subscription` set to the failed pick's `--json` field `subscription`, copied exactly (an Antigravity pick gives its pool, so the other pool stays usable). An Antigravity error that is not a quota or rate-limit error (sign-in, outage) takes `antigravity` instead. Use its first pick. For a council, use its first pick whose model is not already a member; if every pick is, go on with the members you have and say so. If it exits 5 or 7, no other subscription can take the task (plain Claude Code has only one): rerun the original command with `--model PROVIDER:T3_MODEL` from the first entry in the failed run's `--json` `alternates` whose `subscription` matches the failed pick's, and use that pick. Another model on the same subscription can still work, such as Opus when only Fable's own weekly cap ran out. No such alternate means blocked.
@@ -125,7 +127,7 @@ Run on "set up the model router" or after exit 6. Repeat `python3 ~/.agents/skil
 3. **Ping:** `python3 ~/.agents/skills/model-router/setup_router.py list --status unchecked --json`. Ping every row at its `ping_options`, in parallel batches of about 10 (T3 Code: `delegate_task`; Claude Code: Agent tool as in Act, effort `low`), task: `Connectivity check. Reply with exactly one line: PONG followed by the model name you are running as. Do not use any tools and do not read or write any files.` Wait for completion notifications; don't poll. Record each result: `python3 ~/.agents/skills/model-router/setup_router.py mark PROVIDER MODEL ok`, or `failed --note "ERROR"`. If the host can't start subagents on a provider, mark that provider's routes `ok` only when the user confirms the subscription.
 4. **Scores:** `python3 ~/.agents/skills/model-router/refresh.py` (4 Artificial Analysis requests).
 5. **Usage:** run `python3 ~/.agents/skills/model-router/setup_router.py usage`. It lists the saved logins the router could open to read how much of each plan is left, and where each one is sent. For the subscriptions they route to, show the user those rows and ask which to allow. Say what turning one down costs: the router then can't balance that plan with the others, or move work away when it runs low. Record every answer: `setup_router.py usage --allow S …` and `--deny S …`. Then run `python3 ~/.agents/skills/model-router/usage.py --refresh`.
-6. Show `check`, the usage table and one sample pick (`pick.py --type coding --difficulty hard --env HOST`). Mention that picks refresh old scores by themselves and, in T3 Code, add new models as they appear; offer a weekly "refresh the router", which also says when the skill has an update and pings every route again (T3 Code: `schedule_task`; elsewhere a cron job running `refresh.py`).
+6. Show `check`, the usage table and one sample pick (`pick.py --type coding --difficulty hard --env HOST`). Mention that picks refresh old scores by themselves and, in T3 Code, add new models as they appear; offer a weekly "refresh the router", which also says when the skill has an update and pings every route again (T3 Code: `schedule_task`; elsewhere a cron job running `update.py`, then `refresh.py` whatever `update.py` returns).
 
 ## Refresh the router
 
