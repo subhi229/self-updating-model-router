@@ -31,8 +31,9 @@ sys.path.insert(0, str(ROOT))
 from mrouter.aa import display_name, find_api_key, parse_models, read_saved  # noqa: E402
 from mrouter.files import locked, write_atomic  # noqa: E402
 from mrouter.mapping import LOOKED_UP, looked_up, map_offers, new_now  # noqa: E402
-from mrouter.routes import (LOGIN_SUBSCRIPTIONS, STATUSES, UNKNOWN_USAGE, RoutesError, effort_value,  # noqa: E402
-                            load_or_exit, load_routes, never_route, options_for, routed_pools, save_routes)
+from mrouter.routes import (LOGIN_SUBSCRIPTIONS, SETTINGS, STATUSES, UNKNOWN_USAGE, RoutesError,  # noqa: E402
+                            effort_value, load_or_exit, load_routes, never_route, options_for, routed_pools,
+                            save_routes)
 from mrouter.usage_sources import POOLS  # noqa: E402
 
 PROVIDERS = ("claudeAgent", "codex", "cursor", "opencode", "antigravity")
@@ -48,14 +49,20 @@ def cmd_init(root: Path, providers, force: bool) -> int:
     if dest.exists() and not force:
         print("routes.json already exists; pass --force to replace it", file=sys.stderr)
         return 1
-    data, kept = json.loads((root / "routes.example.json").read_text()), []
+    data, kept, lost = json.loads((root / "routes.example.json").read_text()), [], []
     try:
-        old = load_routes(dest) if dest.exists() else None
-    except RoutesError:
-        old = None  # a broken catalog is replaced whole
-    for name in ("usage", "pools"):  # the user's own settings, which no new list of models should change
-        if old and getattr(old, name):
-            data[name] = getattr(old, name)
+        old = json.loads(dest.read_text()) if dest.exists() else {}
+    except (OSError, ValueError):
+        old = None
+    if not isinstance(old, dict):
+        lost.append("couldn't read the old routes.json: any usage and pools settings in it are gone")
+        old = {}
+    for name, check in SETTINGS.items():  # the user's own, which no new list of models should change
+        problem = check(old.get(name, {}))
+        if problem:
+            lost.append("didn't keep your %s settings (%s): set them again" % (name, problem))
+        elif old.get(name):
+            data[name] = old[name]
             kept.append(name)
     if providers:
         keep = set(providers)
@@ -69,6 +76,8 @@ def cmd_init(root: Path, providers, force: bool) -> int:
           % (len(data["models"]), n))
     if kept:
         print("kept your %s settings" % " and ".join(kept))
+    for text in lost:
+        print(text)
     return 0
 
 

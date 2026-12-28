@@ -17,8 +17,13 @@ class SetupCliTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
         shutil.copy(MR / "routes.example.json", self.root / "routes.example.json")
-        # an empty config dir and no env key, so `check` never finds the developer's real key
-        self.env = dict(os.environ, XDG_CONFIG_HOME=str(self.root / "config"), AA_API_KEY="")
+        # an empty config dir, no env key and an empty Keychain, so `check` never looks at the developer's real key
+        keychain = self.root / "bin" / "security"
+        keychain.parent.mkdir()
+        keychain.write_text("#!/bin/sh\nexit 44\n")
+        keychain.chmod(0o755)
+        self.env = dict(os.environ, XDG_CONFIG_HOME=str(self.root / "config"), AA_API_KEY="",
+                        PATH="%s%s%s" % (keychain.parent, os.pathsep, os.environ.get("PATH", "")))
 
     def run_setup(self, *args):
         return subprocess.run([sys.executable, str(MR / "setup_router.py"), "--root", str(self.root), *args],
@@ -265,9 +270,27 @@ class SetupCliTest(unittest.TestCase):
         new = self.routes()
         self.assertEqual((new["usage"], new["pools"]), (data["usage"], data["pools"]))
         self.assertEqual({x["provider"] for m in new["models"] for x in m["routes"]}, {"codex"})
-        (self.root / "routes.json").write_text(json.dumps(dict(data, usage={"logins": ["cursor"]})))
-        self.assertEqual(self.run_setup("init", "--force").returncode, 0)  # the way out of a broken catalog
-        self.assertNotIn("usage", self.routes())
+
+    def test_init_force_keeps_settings_out_of_a_broken_catalog_or_says_they_are_gone(self):
+        """It is the way out of one, and must not turn skip mode off in silence."""
+        self.run_setup("init")
+        example, settings = self.routes(), {"logins": ["claude"], "unknown": "skip"}
+        small = {"claude": {"near_limit": 0.8}}
+        for old, kept, said in (
+                (dict(example, models=[{"key": "x"}], usage=settings, pools=small),
+                 {"usage": settings, "pools": small}, "kept your usage and pools settings"),
+                (dict(example, usage={"logins": ["cursor"]}, pools=small), {"pools": small},
+                 "didn't keep your usage settings (usage: logins can't include cursor"),
+                (dict(example, usage=settings, pools=["claude"]), {"usage": settings},
+                 "didn't keep your pools settings (pools must be an object"),
+                ("{", {}, "couldn't read the old routes.json: any usage and pools settings in it are gone"),
+                ([], {}, "couldn't read the old routes.json: any usage and pools settings in it are gone")):
+            with self.subTest(said):
+                (self.root / "routes.json").write_text(old if isinstance(old, str) else json.dumps(old))
+                r = self.run_setup("init", "--force")
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertIn(said, r.stdout)
+                self.assertEqual({k: v for k, v in self.routes().items() if k in ("usage", "pools")}, kept)
 
     def test_check_says_when_plans_are_left_out(self):
         self.run_setup("init")

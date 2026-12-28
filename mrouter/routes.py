@@ -141,13 +141,15 @@ def _check_model(m: ModelEntry) -> Optional[str]:
     return None
 
 
-def _check_pools(pools: Dict[str, Any]) -> Optional[str]:
+def _check_pools(pools: Any) -> Optional[str]:
+    if not isinstance(pools, dict):
+        return "pools must be an object of pools"
     for name, settings in pools.items():
         if not isinstance(settings, dict):
-            return "%s must be an object of settings" % name
+            return "pools: %s must be an object of settings" % name
         for k in ("near_limit", "max_age_s"):
             if k in settings and (isinstance(settings[k], bool) or not isinstance(settings[k], (int, float))):
-                return "%s %s must be a number" % (name, k)
+                return "pools: %s %s must be a number" % (name, k)
     return None
 
 
@@ -168,6 +170,9 @@ def _check_usage(usage: Any) -> Optional[str]:
     if usage.get("unknown", UNKNOWN_USAGE[0]) not in UNKNOWN_USAGE:
         return "usage: unknown must be %s" % " or ".join(UNKNOWN_USAGE)
     return None
+
+
+SETTINGS = {"usage": _check_usage, "pools": _check_pools}  # the user's own, each with what checks it
 
 
 def _driver(provider: str) -> str:
@@ -209,14 +214,12 @@ def load_routes(path: Path) -> Routes:
     except ValueError as e:
         raise RoutesError("not valid JSON (%s)" % e)
     if not (isinstance(data, dict) and isinstance(data.get("models"), list)
-            and isinstance(data.get("never_route"), list) and isinstance(data.get("pools", {}), dict)):
+            and isinstance(data.get("never_route"), list)):
         raise RoutesError('it needs a "models" list and a "never_route" list')
-    problem = _check_pools(data.get("pools", {}))
-    if problem:
-        raise RoutesError("pools: " + problem)
-    problem = _check_usage(data.get("usage", {}))
-    if problem:
-        raise RoutesError(problem)
+    for name, check in SETTINGS.items():
+        problem = check(data.get(name, {}))
+        if problem:
+            raise RoutesError(problem)
     models, keys = [], set()
     for i, raw in enumerate(data["models"]):
         key = raw.get("key") if isinstance(raw, dict) else None
