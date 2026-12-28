@@ -290,20 +290,32 @@ class CacheTest(unittest.TestCase):
     def test_cache_ttl(self):
         calls = []
 
-        def reader(now):
+        def reader(now, only):
             calls.append(now)
             return {"codex": ok("codex")(now)}
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "data" / "usage.json"
-            us.cached_usage(p, 1000.0, reader=reader)
+            us.cached_usage(p, 1000.0, {"codex"}, reader=reader)
             self.assertEqual(len(calls), 1)
-            r = us.cached_usage(p, 1100.0, reader=reader)
+            r = us.cached_usage(p, 1100.0, {"codex"}, reader=reader)
             self.assertEqual(len(calls), 1)
             self.assertEqual(r["codex"].status, "ok")
-            us.cached_usage(p, 1100.0, refresh=True, reader=reader)
+            us.cached_usage(p, 1100.0, {"codex"}, refresh=True, reader=reader)
             self.assertEqual(len(calls), 2)
-            us.cached_usage(p, 1100.0 + us.USAGE_TTL_S + 1, reader=reader)
+            us.cached_usage(p, 1100.0 + us.USAGE_TTL_S + 1, {"codex"}, reader=reader)
             self.assertEqual(len(calls), 3)
+
+    def test_a_longer_limit_for_a_pool_does_not_keep_the_routers_own_reading_longer(self):
+        """`max_age_s` above 15 minutes is for readings from the host."""
+        calls = []
+
+        def reader(now, only):
+            calls.append(now)
+            return {"codex": ok("codex")(now)}
+        with tempfile.TemporaryDirectory() as d:
+            for t in (1000.0, 1000.0 + us.USAGE_TTL_S + 1):
+                us.cached_usage(Path(d) / "usage.json", t, {"codex"}, reader=reader, max_age_by_pool={"codex": 7200})
+        self.assertEqual(len(calls), 2)
 
     def test_cache_keeps_when_a_figure_was_current_and_whether_it_is_an_estimate(self):
         def reader(now, only=None):
@@ -314,15 +326,16 @@ class CacheTest(unittest.TestCase):
             u = us.cached_usage(p, 1010.0, reader=None, only={"codex"})["codex"]  # must come from the cache
         self.assertEqual((u.observed_at, u.estimated), (500.0, True))
 
-
     def test_a_failed_save_keeps_the_last_cache(self):
         """Parallel picks read the cache while another saves it, so it is replaced whole or not at all."""
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "usage.json"
-            us.cached_usage(p, 1000.0, reader=lambda now: {"codex": ok("codex")(now)})
+            def read(now):
+                us.cached_usage(p, now, {"codex"}, refresh=True, reader=lambda now, only: {"codex": ok("codex")(now)})
+            read(1000.0)
             before = p.read_text()
             with mock.patch("os.replace", side_effect=OSError("disk full")):
-                us.cached_usage(p, 1001.0, refresh=True, reader=lambda now: {"codex": ok("codex")(now)})
+                read(1001.0)
             self.assertEqual(p.read_text(), before)
             self.assertEqual([f.name for f in Path(d).iterdir()], ["usage.json"])
 

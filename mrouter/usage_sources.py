@@ -21,7 +21,6 @@ SUBSCRIPTIONS = ("claude", "codex", "cursor", "opencode-go", "antigravity")
 # Usage is read and balanced per pool; a subscription with several pools lists them here.
 POOLS_OF = {"antigravity": ANTIGRAVITY_POOLS}
 POOLS = tuple(p for s in SUBSCRIPTIONS for p in POOLS_OF.get(s, (s,)))
-SUBSCRIPTION_OF_POOL = {p: s for s in SUBSCRIPTIONS for p in POOLS_OF.get(s, (s,))}
 SOURCE_TIMEOUT_S = 5
 USAGE_TTL_S = 900
 CODEX_DAYS = 14
@@ -134,7 +133,7 @@ def read_codex(sessions_dirs, now: float) -> SubscriptionUsage:
 
 def _parse_iso(s: str) -> float:
     s = s.strip()
-    if s.endswith("Z"):
+    if s.endswith(("Z", "z")):
         s = s[:-1] + "+00:00"
     # Python before 3.11 reads fractions of a second only with 3 or 6 digits; services send from 1 to 9.
     s = re.sub(r"\.(\d+)", lambda m: "." + (m.group(1) + "000000")[:6], s, count=1)
@@ -218,26 +217,25 @@ def max_ages(settings: Dict[str, Dict[str, float]]) -> Dict[str, float]:
     return {p: float(s["max_age_s"]) for p, s in settings.items() if "max_age_s" in s}
 
 
-def _save_cache(cache_path: Path, read_at: float, usage: Dict[str, SubscriptionUsage], key: List[str]) -> None:
+def _save_cache(cache_path: Path, usage: Dict[str, SubscriptionUsage], key: List[str]) -> None:
     def plain(u):
         d = asdict(u)
         del d["near_at"]  # a routes.json setting, applied after reading
         return d
     try:
         cache_path.parent.mkdir(parents=True, exist_ok=True)
-        write_atomic(cache_path, json.dumps({"read_at": read_at, "key": key,
-                                             "usage": {k: plain(v) for k, v in usage.items()}}, indent=1))
+        write_atomic(cache_path, json.dumps({"key": key, "usage": {k: plain(v) for k, v in usage.items()}}, indent=1))
     except OSError:
         pass
 
 
-def _load_cache(cache_path: Path) -> Tuple[Optional[float], Any, Dict[str, SubscriptionUsage]]:
-    """(when it was saved, its key, usage by pool). No time when there is no cache, or it can't be used."""
+def _load_cache(cache_path: Path) -> Tuple[Any, Dict[str, SubscriptionUsage]]:
+    """(its key, usage by pool). Empty when there is no cache, or it can't be used."""
     try:
         data = json.loads(cache_path.read_text())
-        return float(data["read_at"]), data.get("key"), {k: _from_dict(v) for k, v in data["usage"].items()}
+        return data.get("key"), {k: _from_dict(v) for k, v in data["usage"].items()}
     except Exception:
-        return None, None, {}
+        return None, {}
 
 
 def _keep_open_windows(new: Dict[str, SubscriptionUsage], last: Dict[str, SubscriptionUsage],
@@ -254,32 +252,25 @@ def _keep_open_windows(new: Dict[str, SubscriptionUsage], last: Dict[str, Subscr
     return out
 
 
-def cached_usage(cache_path: Path, now: float, max_age_s: int = USAGE_TTL_S,
-                 refresh: bool = False, reader=read_all, only: Optional[Iterable[str]] = None,
-                 max_age_by_pool: Optional[Dict[str, float]] = None,
+def cached_usage(cache_path: Path, now: float, only: Iterable[str], refresh: bool = False, reader=read_all,
+                 max_age_s: float = USAGE_TTL_S, max_age_by_pool: Optional[Dict[str, float]] = None,
                  key: Iterable[str] = ()) -> Dict[str, SubscriptionUsage]:
-    """Usage from the cache while it is under `max_age_s` old; otherwise read. A pool in `max_age_by_pool` whose
-    reading is older than its own limit is re-read alone (with the rest of its subscription), so a small pool can
-    be checked before every pick without re-reading the others. `key` is what the readings depend on (the logins
-    allowed): a cache saved under another key, or before there was one, isn't used. A pool that can't be read keeps
-    the limits it was last seen near (`_keep_open_windows`)."""
-    cache_path, key = Path(cache_path), list(key)
-    only = None if only is None else set(only)
-    # `only` names subscriptions; the cache is keyed by pool.
-    pools = None if only is None else {p for s in only for p in POOLS_OF.get(s, (s,))}
+    """Usage of the subscriptions in `only`, by pool. A reading is taken from the cache while it is under `max_age_s`
+    old, or under its pool's limit in `max_age_by_pool` when that is shorter; a subscription with an older one is
+    read again, alone, so a small pool can be checked before every pick without re-reading the others. `key` is what
+    the readings depend on (the logins allowed): one saved under another key, or before there was one, is made
+    again. A pool that can't be read keeps the limits it was last seen near (`_keep_open_windows`), also when
+    others were read without it in between."""
+    cache_path, key, ages = Path(cache_path), list(key), max_age_by_pool or {}
+    pools_of = {s: POOLS_OF.get(s, (s,)) for s in only}  # the cache is keyed by pool
+    saved_key, usage = _load_cache(cache_path)
+    if refresh or saved_key != key:
+        usage = {p: replace(u, read_at=0.0) for p, u in usage.items()}  # out of date, whenever each is next asked for
 
-    def wanted(usage):
-        return usage if pools is None else {k: v for k, v in usage.items() if k in pools}
-    read_at, saved_key, usage = _load_cache(cache_path)
-    if (not refresh and read_at is not None and 0 <= now - read_at <= max_age_s and saved_key == key
-            and (pools is None or pools <= set(usage))):
-        stale = {SUBSCRIPTION_OF_POOL.get(p, p) for p, age in (max_age_by_pool or {}).items()
-                 if p in wanted(usage) and not 0 <= now - usage[p].read_at <= age}
-        if not stale:
-            return wanted(usage)
-        usage.update(_keep_open_windows(reader(now, only=stale), usage, now))
-        _save_cache(cache_path, read_at, usage, key)  # the rest keeps its age
-        return wanted(usage)
-    result = _keep_open_windows(reader(now) if only is None else reader(now, only=only), usage, now)
-    _save_cache(cache_path, now, result, key)
-    return result
+    def current(pool: str) -> bool:
+        return pool in usage and 0 <= now - usage[pool].read_at <= min(max_age_s, ages.get(pool, max_age_s))
+    due = {s for s, pools in pools_of.items() if not all(map(current, pools))}
+    if due:
+        usage.update(_keep_open_windows(reader(now, only=due), usage, now))
+        _save_cache(cache_path, usage, key)
+    return {p: usage[p] for pools in pools_of.values() for p in pools if p in usage}

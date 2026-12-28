@@ -13,15 +13,16 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from .pace import SubscriptionUsage, Window, age_text
-from .routes import Routes, routed_subscriptions
-from .usage_sources import (POOLS_OF, USAGE_TTL_S, _parse_iso, _unknown, cached_usage, max_ages, read_all, window_name,
-                            with_pool_settings)
+from .routes import Routes, routed_pools
+from .usage_sources import (LOGIN_OFF, USAGE_TTL_S, _parse_iso, _unknown, cached_usage, max_ages, read_all,
+                            window_name, with_pool_settings)
 
 FOLDER = "host-usage"  # in data/: one file per program, named *.json
 VERSION = 1
 CONFIDENCE = ("exact", "estimated")  # the provider's own figure, or one the host worked out
 CLOCK_SLACK_S = 120  # how far ahead of this clock a reading may be dated
 RESET_SLACK = 1.1  # a month is up to 31 days, and its window is usually given as 30
+LONGEST_WINDOW = 366 * 24 * 60  # minutes
 
 
 def _number(raw: Dict[str, Any], name: str) -> float:
@@ -38,23 +39,28 @@ def _time(raw: Dict[str, Any], name: str) -> float:
     """Epoch seconds from ISO text (UTC when it names no zone) or a number."""
     if raw.get(name) is None:
         raise ValueError("%s is missing" % name)
-    if not isinstance(raw[name], str):
-        return _number(raw, name)
-    try:
-        return _parse_iso(raw[name])
-    except (ValueError, OverflowError):
-        raise ValueError("%s isn't an ISO time" % name)
+    if isinstance(raw[name], str):
+        try:
+            t = _parse_iso(raw[name])
+        except (ValueError, OverflowError):
+            raise ValueError("%s isn't an ISO time" % name)
+    else:
+        t = _number(raw, name)
+    if t < 0:
+        raise ValueError("%s is before 1970" % name)
+    return t
 
 
 def _window(raw: Any, observed: float) -> Tuple[str, Window]:
     """(the model it limits, or "" for the whole plan; the window)."""
     if not isinstance(raw, dict):
         raise ValueError("each window must be an object")
-    left, seconds = _number(raw, "remaining"), _number(raw, "window_minutes") * 60
+    left, minutes = _number(raw, "remaining"), _number(raw, "window_minutes")
     if not 0 <= left <= 1:
         raise ValueError("remaining must be from 0 to 1")
-    if seconds <= 0:
-        raise ValueError("window_minutes must be above 0")
+    if not 1 <= minutes <= LONGEST_WINDOW:
+        raise ValueError("window_minutes must be from 1 to %d" % LONGEST_WINDOW)
+    seconds = minutes * 60
     if raw.get("resets_at") is None and left == 1:
         resets = observed + seconds  # nothing used yet: the window hasn't started
     else:
@@ -66,7 +72,7 @@ def _window(raw: Any, observed: float) -> Tuple[str, Window]:
     model = raw.get("model", "")
     if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9._-]{0,64}", model):
         raise ValueError("model must be part of a model id")
-    return model.lower(), Window(window_name(round(seconds / 60)), 1 - left, int(seconds), resets)
+    return model.lower(), Window(window_name(round(minutes)), 1 - left, int(seconds), resets)
 
 
 def _reading(pool: str, raw: Any, now: float, max_age: float) -> SubscriptionUsage:
@@ -101,14 +107,14 @@ def _reading(pool: str, raw: Any, now: float, max_age: float) -> SubscriptionUsa
 
 def read_host(folder: Path, now: float,
               max_age_by_pool: Optional[Dict[str, float]] = None) -> Tuple[Dict[str, SubscriptionUsage], List[str]]:
-    """The best reading for each pool in `folder`'s files (a usable one, then the newest), and one line for each file
-    that can't be used."""
+    """The best reading for each pool in `folder`'s files (a usable one, then an exact one, then the newest), and one
+    line for each file that can't be used."""
     ages = max_age_by_pool or {}
     best: Dict[str, SubscriptionUsage] = {}
     problems: List[str] = []
 
     def rank(u: SubscriptionUsage) -> tuple:
-        return u.status == "ok", bool(u.windows), u.read_at
+        return u.status == "ok", u.status == "ok" and not u.estimated, bool(u.windows), u.read_at
 
     for path in sorted(p for p in folder.glob("*.json") if not p.name.startswith(".")):
         try:
@@ -129,33 +135,33 @@ def read_host(folder: Path, now: float,
 
 def _choose(host: SubscriptionUsage, own: Optional[SubscriptionUsage]) -> SubscriptionUsage:
     """The host's reading, unless it can't be used and the router has its own. A refused reading (it has no windows)
-    is named either way, so its writer can mend it. With no usable reading, what either last saw: a plan that one of
-    them saw near its limit counts as near it."""
+    is named either way, so its writer can mend it. With no usable reading: why neither is, and what either last saw,
+    so a plan that one of them saw near its limit counts as near it."""
     if own is None or host.status == "ok":
         return host
     if own.status == "ok":
         return own if host.windows else replace(own, detail=host.detail)
     scoped = {k: own.scoped.get(k, []) + host.scoped.get(k, []) for k in {**own.scoped, **host.scoped}}
-    return replace(host, windows=own.windows + host.windows, scoped=scoped)
+    why = host.detail if own.detail == LOGIN_OFF else "%s; %s" % (own.detail, host.detail)
+    return replace(host, detail=why, windows=own.windows + host.windows, scoped=scoped)
 
 
 def current_usage(data: Path, routes: Routes, now: float, refresh: bool = False,
                   own: Optional[Callable[[Set[str]], Dict[str, SubscriptionUsage]]] = None
                   ) -> Tuple[Dict[str, SubscriptionUsage], List[str]]:
     """The usage of each pool `routes` sends work to, and a line for each host file that can't be used. A subscription
-    the host has fresh readings for isn't read by the router at all. `own` reads the others (default: the router's
-    readers, through the cache in `data`)."""
-    routed = routed_subscriptions(routes)
+    is not read by the router at all while the host has fresh readings for every pool of it that is routed to. `own`
+    reads the others (default: the router's readers, through the cache in `data`)."""
+    routed = routed_pools(routes)
     ages = max_ages(routes.pools)
     host, problems = read_host(data / FOLDER, now, ages)
 
     def read(need: Set[str]) -> Dict[str, SubscriptionUsage]:
-        return cached_usage(data / "usage.json", now, refresh=refresh, reader=partial(read_all, logins=routes.logins),
-                            only=need, max_age_by_pool=ages, key=routes.logins)
+        return cached_usage(data / "usage.json", now, need, refresh=refresh, max_age_by_pool=ages, key=routes.logins,
+                            reader=partial(read_all, logins=routes.logins))
 
-    pools_of = {s: POOLS_OF.get(s, (s,)) for s in routed}
-    need = {s for s, pools in pools_of.items() if not all(p in host and host[p].status == "ok" for p in pools)}
+    need = {s for s, pools in routed.items() if not all(p in host and host[p].status == "ok" for p in pools)}
     usage = dict((own or read)(need)) if need else {}
-    for pool in (p for pools in pools_of.values() for p in pools if p in host):
+    for pool in (p for pools in routed.values() for p in pools if p in host):
         usage[pool] = _choose(host[pool], usage.get(pool))
     return with_pool_settings(usage, routes.pools), problems

@@ -32,7 +32,7 @@ from mrouter.aa import display_name, find_api_key, parse_models, read_saved  # n
 from mrouter.files import locked, write_atomic  # noqa: E402
 from mrouter.mapping import LOOKED_UP, looked_up, map_offers, new_now  # noqa: E402
 from mrouter.routes import (LOGIN_SUBSCRIPTIONS, STATUSES, UNKNOWN_USAGE, RoutesError, effort_value,  # noqa: E402
-                            load_or_exit, load_routes, never_route, options_for, routed_subscriptions, save_routes)
+                            load_or_exit, load_routes, never_route, options_for, routed_pools, save_routes)
 from mrouter.usage_sources import POOLS  # noqa: E402
 
 PROVIDERS = ("claudeAgent", "codex", "cursor", "opencode", "antigravity")
@@ -209,7 +209,7 @@ def cmd_check(root: Path, as_json: bool) -> int:
             notes.append("%d routes have no xhigh effort value, so they send their high value at xhigh: refresh "
                          "the router to add them (README, Updating)" % no_xhigh)
         report["usage"] = {"logins": list(catalog.logins), "unknown": catalog.usage.get("unknown", UNKNOWN_USAGE[0])}
-        needed = [s for s in LOGIN_SUBSCRIPTIONS if s in routed_subscriptions(catalog)]
+        needed = [s for s in LOGIN_SUBSCRIPTIONS if s in routed_pools(catalog)]
         if needed and "logins" not in catalog.usage:
             notes.append("usage of %s is unknown: reading it opens your saved login. Allow or deny it: "
                          "setup_router.py usage" % ", ".join(needed))

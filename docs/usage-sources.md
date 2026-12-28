@@ -67,8 +67,8 @@ A program that already knows how much of a plan is left can tell the router, whi
 
 - **Run `usage.py` to check it.** A row that uses the file ends in `(host reading)`. A reading that can't be right (no date, dated ahead, a share above 1, a reset further off than the window is long) is refused, and the row says why.
 - **It goes stale after 15 minutes**, or the pool's `max_age_s` in `routes.json`, which may be longer here. The router then uses its own reader if it has one it may use; otherwise the plan's usage is unknown.
-- **An estimate is balanced like any other figure**, and marked `estimated` in the table and in picks.
-- **One file per program.** With several files, the newest usable reading of each pool counts. Write to a name that doesn't end in `.json` first, then rename it, so the router never sees half a file.
+- **An estimate is balanced like any other figure**, and marked `estimated` in the table and in picks. If you chose to [skip unknown usage](../README.md#when-usage-is-unknown), it counts as unknown.
+- **One file per program.** With several files, each pool's newest usable reading counts, an exact one before an estimate. Write to a name that doesn't end in `.json` first, then rename it, so the router never sees half a file.
 
 ### Claude Code's status line
 

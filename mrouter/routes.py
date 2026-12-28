@@ -6,7 +6,7 @@ import re
 import sys
 from dataclasses import MISSING, asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from .aa import EFFORTS
 from .files import write_atomic
@@ -271,11 +271,6 @@ def subscription_of(route: Route) -> str:
     return route.pool or _SUBSCRIPTIONS[route.provider]
 
 
-def routed_subscriptions(routes: Routes) -> set:
-    """Subscriptions with at least one ok route: the only ones whose usage is read."""
-    return {subscription_of(r) for m in routes.models for r in m.routes if r.status == "ok"}
-
-
 # Antigravity meters Gemini models and third-party (Claude, GPT) models in separate quota pools.
 ANTIGRAVITY_POOLS = ("antigravity-gemini", "antigravity-claude-gpt")
 
@@ -288,6 +283,15 @@ def pool_of(route: Route) -> str:
     if route.provider == "antigravity":
         return ANTIGRAVITY_POOLS[0] if route.model.startswith("gemini") else ANTIGRAVITY_POOLS[1]
     return subscription_of(route)
+
+
+def routed_pools(routes: Routes) -> Dict[str, Set[str]]:
+    """The subscriptions with at least one ok route, the only ones whose usage is read, each with the pools its ok
+    routes draw from."""
+    out: Dict[str, Set[str]] = {}
+    for r in (r for m in routes.models for r in m.routes if r.status == "ok"):
+        out.setdefault(subscription_of(r), set()).add(pool_of(r))
+    return out
 
 
 def effort_value(route: Route, level: str) -> str:
