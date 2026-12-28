@@ -11,7 +11,7 @@ from pathlib import Path
 MR = Path(__file__).resolve().parent.parent
 
 
-class UpdateCliTest(unittest.TestCase):
+class UpdateCase(unittest.TestCase):
     """update.py against real git repositories: a bare origin, an author clone that pushes, and an install."""
 
     def setUp(self):
@@ -31,6 +31,8 @@ class UpdateCliTest(unittest.TestCase):
         self.push_change("SKILL.md", "Initial version")
         self.skill = self.base / "skill"
         self.git(self.base, "clone", "-q", str(self.origin), str(self.skill))
+        self.settings = self.base / "config" / "model-router"
+        self.settings.mkdir(parents=True)
 
     def git(self, cwd, *args):
         r = subprocess.run(["git", *args], cwd=cwd, env=self.env, capture_output=True, text=True, timeout=60)
@@ -53,6 +55,101 @@ class UpdateCliTest(unittest.TestCase):
 
     def by_hand(self, root):
         return "git -C %s merge --ff-only --no-squash --no-overwrite-ignore origin/main" % shlex.quote(str(root))
+
+
+class ReviewedUpdateTest(UpdateCase):
+    """Unless the user turned automatic updates on, new code is only reported, and what gets applied is the exact
+    commit that was reviewed."""
+
+    def printed(self, r):
+        """The commands a report prints: {"Review": ..., "Apply": ...}."""
+        return dict(x.split(": ", 1) for x in r.stdout.splitlines() if x.startswith(("Review: ", "Apply: ")))
+
+    def sh(self, command):
+        return subprocess.run(command, shell=True, env=self.env, capture_output=True, text=True, timeout=120)
+
+    def test_an_update_is_only_reported(self):
+        before = self.head(self.skill)
+        new = self.push_change("pick.py", "Read the Fable cap")
+        r = self.run_update(self.skill)
+        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+        self.assertIn("update available: 1 new commit from origin/main, not applied (automatic updates are off)",
+                      r.stdout)
+        self.assertIn("- Read the Fable cap", r.stdout)
+        self.assertEqual(self.head(self.skill), before)
+        self.assertFalse((self.skill / "pick.py").exists())
+        self.assertIn(new, self.printed(r)["Review"])
+
+    def test_the_printed_commands_show_the_change_and_apply_just_that(self):
+        new = self.push_change("pick.py", "Read the Fable cap")
+        commands = self.printed(self.run_update(self.skill))
+        self.assertIn("+Read the Fable cap", self.sh(commands["Review"]).stdout)
+        self.push_change("usage.py", "Pushed after the review")
+        r = self.sh(commands["Apply"])
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertTrue(r.stdout.startswith("updated: 1 new commit from origin/main\n- Read the Fable cap"), r.stdout)
+        self.assertNotIn("Pushed after the review", r.stdout)
+        self.assertIn("1 newer commit is available", r.stdout)
+        self.assertEqual(self.head(self.skill), new)
+        self.assertFalse((self.skill / "usage.py").exists())
+        r = self.sh(commands["Apply"])  # again: it is no longer among the new ones
+        self.assertEqual((r.returncode, self.head(self.skill)), (7, new), r.stdout + r.stderr)
+
+    def test_apply_needs_a_full_commit_id(self):
+        """A branch name would mean whatever it points to by then, not what was reviewed."""
+        before = self.head(self.skill)
+        new = self.push_change("pick.py", "Read the Fable cap")
+        for commit in ("origin/main", "main", "HEAD", new[:12], "--upload-pack=x", ""):
+            r = self.run_update(self.skill, "--apply=" + commit)
+            self.assertEqual(r.returncode, 2, commit)
+        self.assertEqual(self.run_update(self.skill, "--apply").returncode, 2)
+        self.assertEqual(self.head(self.skill), before)
+
+    def test_apply_takes_only_a_new_commit_of_the_branch_it_follows(self):
+        before = self.head(self.skill)
+        self.git(self.author, "checkout", "-q", "-b", "experiment")
+        (self.author / "SKILL.md").write_text("experiment\n")
+        self.git(self.author, "commit", "-q", "-a", "-m", "Experiment")
+        self.git(self.author, "push", "-q", "origin", "experiment")
+        experiment = self.head(self.author)
+        self.git(self.skill, "fetch", "-q", "origin", "experiment")
+        self.git(self.author, "checkout", "-q", "main")
+        planted = self.git(self.skill, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "Planted")
+        self.push_change("pick.py", "Read the Fable cap")
+        for commit in (experiment, planted, before, "0" * 40):
+            r = self.run_update(self.skill, "--apply", commit)
+            self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+            self.assertIn("%s is not one of them" % commit, r.stdout)
+            self.assertEqual(self.head(self.skill), before)
+
+    def test_apply_leaves_your_own_changes_alone(self):
+        new = self.push_change("pick.py", "Read the Fable cap")
+        (self.skill / "pick.py").write_text("mine\n")  # untracked, and in the way
+        r = self.run_update(self.skill, "--apply", new)
+        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+        self.assertEqual((self.skill / "pick.py").read_text(), "mine\n")
+        (self.skill / "SKILL.md").write_text("my own edit\n")
+        r = self.run_update(self.skill, "--apply", new)
+        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
+        self.assertIn("edited: SKILL.md", r.stdout)
+        self.assertEqual(self.printed(r), {})  # applying it would be refused, so it isn't offered
+        self.assertEqual((self.skill / "SKILL.md").read_text(), "my own edit\n")
+
+    def test_the_older_opt_out_file_still_counts(self):
+        for name in ("auto-update", "no-auto-update"):
+            (self.settings / name).write_text("")
+        before = self.head(self.skill)
+        self.push_change("pick.py", "Read the Fable cap")
+        r = self.run_update(self.skill)
+        self.assertEqual((r.returncode, self.head(self.skill)), (7, before), r.stdout + r.stderr)
+
+
+class AutomaticUpdateTest(UpdateCase):
+    """The user turned automatic updates on: new commits are applied when update.py runs."""
+
+    def setUp(self):
+        super().setUp()
+        (self.settings / "auto-update").write_text("")
 
     def test_up_to_date(self):
         before = self.head(self.skill)
@@ -138,17 +235,6 @@ class UpdateCliTest(unittest.TestCase):
         before = self.head(self.skill)
         self.push_change("pick.py", "Read the Fable cap")
         r = self.run_update(self.skill, "--check")
-        self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
-        self.assertEqual(self.head(self.skill), before)
-        self.assertIn("Read the Fable cap", r.stdout)
-
-    def test_opt_out_file_turns_automatic_updates_off(self):
-        off = self.base / "config" / "model-router" / "no-auto-update"
-        off.parent.mkdir(parents=True)
-        off.write_text("")
-        before = self.head(self.skill)
-        self.push_change("pick.py", "Read the Fable cap")
-        r = self.run_update(self.skill)
         self.assertEqual(r.returncode, 7, r.stdout + r.stderr)
         self.assertEqual(self.head(self.skill), before)
         self.assertIn("Read the Fable cap", r.stdout)
@@ -268,10 +354,8 @@ class UpdateCliTest(unittest.TestCase):
         self.assertIn("Caf\u00e9 fix", r.stdout)
 
     def test_unreadable_config_folder_counts_as_automatic_updates_off(self):
-        folder = self.base / "config" / "model-router"
-        folder.mkdir(parents=True)
-        folder.chmod(0)
-        self.addCleanup(folder.chmod, 0o755)
+        self.settings.chmod(0)
+        self.addCleanup(self.settings.chmod, 0o755)
         before = self.head(self.skill)
         self.push_change("pick.py", "Read the Fable cap")
         r = self.run_update(self.skill)
