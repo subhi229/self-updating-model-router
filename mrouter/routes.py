@@ -42,7 +42,7 @@ class Route:
     checked: Optional[str]
     note: str = ""
     # The usage pool this route draws from, when it isn't the provider's own: a second account, reached through
-    # its own T3 provider instance. No reader knows such a pool, so its usage counts as unknown.
+    # its own T3 provider instance. Its usage is known when T3 Code can read that account's limits.
     pool: str = ""
 
 
@@ -295,6 +295,15 @@ def routed_pools(routes: Routes) -> Dict[str, Set[str]]:
     for r in (r for m in routes.models for r in m.routes if r.status == "ok"):
         out.setdefault(subscription_of(r), set()).add(pool_of(r))
     return out
+
+
+def account_instances(routes: Routes) -> Dict[str, str]:
+    """The T3 provider instance behind each pool that routes name (a second account). A pool over several instances
+    is left out: no one of them tells what is left of it."""
+    found: Dict[str, Set[str]] = {}
+    for r in (r for m in routes.models for r in m.routes if r.status == "ok" and r.pool):
+        found.setdefault(r.pool, set()).add(r.provider)
+    return {pool: next(iter(names)) for pool, names in found.items() if len(names) == 1}
 
 
 def effort_value(route: Route, level: str) -> str:

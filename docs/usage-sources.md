@@ -2,7 +2,7 @@
 
 How the router learns how much of each subscription is left. It has two sources, and uses both when it has both:
 
-- **Its own readers.** Codex's needs no login. The others open a login saved on your computer, so each works only once [you allow it](#permission-to-open-a-login). From then on it is used whether or not the host supplies a reading too.
+- **Its own readers.** Codex's and Cursor's need no login. The others open a login saved on your computer, so each works only once [you allow it](#permission-to-open-a-login). From then on it is used whether or not the host supplies a reading too.
 - **Readings from the host:** small files that other programs keep up to date ([format](#readings-from-the-host)). With one, a plan can be balanced while its login stays off.
 
 | Subscription | Own reader | It opens | Network |
@@ -11,14 +11,14 @@ How the router learns how much of each subscription is left. It has two sources,
 | `codex` | yes | local Codex session logs, no login | none |
 | `opencode-go` | once allowed | your OpenCode Go key | `opencode.ai` |
 | `antigravity` (two pools) | once allowed | T3 Code's Antigravity sign-in | `googleapis.com` |
-| `cursor` | not yet | — | — |
+| `cursor` | in T3 Code | the limits T3 Code saved, no login | none |
 
 With neither, usage is `unknown`. The subscription then counts as evenly paced (pace 1.0) and the pick warns and says why, or it is left out if you [chose that](../README.md#when-usage-is-unknown).
 
 - Each reader has a 5 second timeout, and the results are cached for 15 minutes in `data/usage.json`. A pool with `max_age_s` in `routes.json`'s `pools` block is read again, with the rest of its subscription, once its own reading is older than that; the other pools keep their cached readings.
 - A read that fails resets nothing. A plan last seen near its limit still counts as near it until that limit resets, even while its usage is `unknown`.
 - A figure more than an hour old is shown with its age, in the usage table and in picks.
-- A route's own `pool` (a second account) has no reader: it is reported as `unknown` with the detail `no usage reader`, unless the host supplies it.
+- A route's own `pool` (a second account) is read from [what T3 Code saved](#t3-code) for the route's `provider`. A pool whose routes use several provider instances has no reader: it is `unknown` (`no usage reader`), unless the host supplies it.
 
 ## Permission to open a login
 
@@ -96,7 +96,20 @@ If you already have a status line, keep it and let both read the same input:
 
 ### T3 Code
 
-T3 Code shows plan limits in its own window but doesn't yet give them to agents or save them where a script can read them, so the router can't take them from there.
+T3 Code reads each provider's limits for its own window and saves the last ones in `~/.t3/caches/INSTANCE.json`, where `INSTANCE` is the provider instance's id. The router reads that file for what it can't read itself: `cursor`, and each second account (a `pool` in `routes.json`). There is nothing to set up. The code is in `mrouter/t3_usage.py`.
+
+- It uses `usageLimits` and nothing else in the file. The file holds no login, and nothing is sent.
+- The figures are as old as T3 Code's last check, which it repeats every few minutes while it runs. An older one stands until its limits reset, and is shown with its age.
+- A limit on some models only counts for those models: Claude's cap on one model, and Cursor's separate allowances for its own models (Grok, Composer) and for the others.
+- The file is T3 Code's own and undocumented, so it may change. Without it the plan is `unknown`.
+
+**A ChatGPT account connected inside T3 Code has no limits to read:** OpenAI doesn't report them for that kind of connection, and T3 Code shows none either. The row says `T3 Code can't read this account's limits`. To make them readable, sign that account in with the Codex command line, in a folder of its own:
+
+```bash
+mkdir -p ~/.codex-second && CODEX_HOME=~/.codex-second codex login
+```
+
+Then set that folder as the Codex home of the account's provider instance in T3 Code, using the existing command-line login. Keep it apart from `~/.codex`: two accounts that share a folder mix their session logs, and the [codex](#codex) reader would take one account's figures for the other's.
 
 ## claude
 
@@ -158,7 +171,7 @@ No sign-in, a 401 or 403, or any other failure reports both pools as `unknown`. 
 
 ## cursor
 
-There is no reader yet. Cursor exposes plan usage only to an authenticated client. Until then, the host can [supply it](#readings-from-the-host). Pull requests are welcome.
+Read from [what T3 Code saved](#t3-code) for its `cursor` provider. Without T3 Code there is no reader, because Cursor gives plan usage only to a signed-in client: the host can [supply it](#readings-from-the-host).
 
 ## Adding a reader
 

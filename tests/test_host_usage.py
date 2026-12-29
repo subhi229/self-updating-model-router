@@ -384,7 +384,7 @@ class HostAndCacheTest(HostCase):
         patch.start()
         self.addCleanup(patch.stop)
 
-    def read_all(self, now, only, logins):
+    def read_all(self, now, only, logins, accounts):
         self.reads.append(set(only))
         used = {p: self.used.get(p, 0.1) for s in only for p in POOLS_OF.get(s, (s,))}
         return {p: SubscriptionUsage(p, "unknown", [], "HTTP 429", now) if x is None else

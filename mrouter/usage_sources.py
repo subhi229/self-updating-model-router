@@ -143,10 +143,6 @@ def _parse_iso(s: str) -> float:
     return d.timestamp()
 
 
-def read_cursor(now: float) -> SubscriptionUsage:
-    return _unknown("cursor", "not supported: needs Cursor token", now)
-
-
 Reader = Callable[[float], "SubscriptionUsage | Dict[str, SubscriptionUsage]"]
 
 
@@ -154,10 +150,14 @@ def _login_off(sub: str, now: float) -> Dict[str, SubscriptionUsage]:
     return {p: _unknown(p, LOGIN_OFF, now) for p in POOLS_OF.get(sub, (sub,))}
 
 
-def default_readers(logins: Iterable[str] = ()) -> Dict[str, Reader]:
+def default_readers(logins: Iterable[str] = (), accounts: Optional[Dict[str, str]] = None) -> Dict[str, Reader]:
     """A reader for each subscription. One that has to open a saved login is used only when `logins` (routes.json's
-    `usage.logins`) names its subscription; the code that opens logins isn't loaded before then."""
-    readers: Dict[str, Reader] = {"codex": lambda now: read_codex(codex_session_dirs(), now), "cursor": read_cursor}
+    `usage.logins`) names its subscription; the code that opens logins isn't loaded before then.
+    `accounts` gives the T3 provider instance of each second account's pool, whose limits T3 Code may have saved."""
+    from .t3_usage import read_t3
+    readers: Dict[str, Reader] = {p: partial(read_t3, instance, p) for p, instance in (accounts or {}).items()}
+    readers.update({"codex": lambda now: read_codex(codex_session_dirs(), now),
+                    "cursor": partial(read_t3, "cursor", "cursor")})
     readers.update({s: partial(_login_off, s) for s in LOGIN_SUBSCRIPTIONS})
     allowed = [s for s in LOGIN_SUBSCRIPTIONS if s in set(logins)]
     if allowed:
@@ -167,12 +167,12 @@ def default_readers(logins: Iterable[str] = ()) -> Dict[str, Reader]:
 
 
 def read_all(now: float, readers: Optional[Dict[str, Reader]] = None, only: Optional[Iterable[str]] = None,
-             logins: Iterable[str] = ()) -> Dict[str, SubscriptionUsage]:
+             logins: Iterable[str] = (), accounts: Optional[Dict[str, str]] = None) -> Dict[str, SubscriptionUsage]:
     """Run the readers in parallel; usage comes back keyed by pool (a reader returns one usage, or
     {pool: usage} for a subscription with pools). `only` limits them to those subscriptions, so nothing is
-    read or sent for a subscription the user doesn't route to. A name in `only` with no reader (a second
-    account's pool) comes back unknown. `logins`: see `default_readers`."""
-    readers = readers if readers is not None else default_readers(logins)
+    read or sent for a subscription the user doesn't route to. A name in `only` with no reader comes back
+    unknown. `logins` and `accounts`: see `default_readers`."""
+    readers = readers if readers is not None else default_readers(logins, accounts)
     out: Dict[str, SubscriptionUsage] = {}
     if only is not None:
         keep = set(only)

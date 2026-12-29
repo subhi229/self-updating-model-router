@@ -139,8 +139,8 @@ A small pool can run dry mid-task before it reaches 90%. Set its own threshold, 
 | Codex | yes | local Codex session logs, no login and no network |
 | OpenCode Go | once you allow it | OpenCode's usage endpoint, with your API key; [where the key is read from](docs/usage-sources.md#opencode-go) |
 | Antigravity | once you allow it, as two pools | T3 Code's Antigravity sign-in. Gemini models and Claude/GPT models have separate quotas, so they are balanced separately as `antigravity-gemini` and `antigravity-claude-gpt` |
-| Cursor | not yet | counted as neutral (pace 1.0) |
-| A second account | no | its own pool, counted as neutral (pace 1.0); see [Your catalog](#your-catalog-routesjson) |
+| Cursor | in T3 Code | the limits T3 Code saves for its own window, no login opened. Elsewhere it is counted as neutral (pace 1.0) |
+| A second account | when T3 Code can show its limits | its own pool; see [T3 Code](docs/usage-sources.md#t3-code). Otherwise counted as neutral (pace 1.0) |
 
 ### Your logins stay closed until you allow them
 
@@ -303,7 +303,7 @@ analysis/hard → Gemini 4 Neon via antigravity (gemini-4-neon) options {"though
 $ python3 usage.py
 claude                 ok       pace 0.80  5h 10% (resets 2026-12-09)  weekly 40% (resets 2026-12-12)
 codex                  ok       pace 0.45  weekly 15% (resets 2026-12-14)
-cursor                 unknown  not supported: needs Cursor token
+cursor                 ok       pace 0.50  weekly 30% (resets 2026-12-11)
 opencode-go            unknown  off: needs your saved login, see setup_router.py usage
 antigravity-gemini     ok       pace 0.60  5h 20% (resets 2026-12-09)  weekly 25% (resets 2026-12-14)
 antigravity-claude-gpt ok       pace 0.10  5h 0% (resets 2026-12-10)  weekly 5% (resets 2026-12-12)
@@ -390,7 +390,7 @@ Every script that reads `routes.json` stops with exit 1 and one line naming the 
 - **`status`** is set by pinging. Only `ok` routes are used.
 - **Never-route settings can't be switched on here.** A route for a model the router never uses (Cursor Auto, an orchestrator, a pay-as-you-go or free model), with `fastMode` or `ultracode` set to `true`, or sending `ultra` or `ultrathink`, counts as `blocked` whatever its `status` says. `setup_router.py list` leaves it out and `mark` refuses it. The next change to the catalog saves it as `blocked`, with the reason in its `note`. A second account follows its provider's rules.
 - **A mistake in the file is named, not guessed at.** A missing or misspelt field, a value of the wrong kind or a key used by two models stops every script with one line saying which model and route is wrong, and `setup_router.py check` lists it. Changes are written to a temporary file first, so a failed write leaves your catalog as it was.
-- **`pool`** (optional) gives a route its own usage pool. Use it for a second account on a provider, reached through its own T3 provider instance: set `provider` to the instance id and `pool` to a name such as `codex-personal`. The router balances that pool separately from the provider's own. It has no usage reader, so it counts as neutral; `--exclude-subscription` takes its name.
+- **`pool`** (optional) gives a route its own usage pool. Use it for a second account on a provider, reached through its own T3 provider instance: set `provider` to the instance id and `pool` to a name such as `codex-personal`. The router balances that pool separately from the provider's own. Its usage is known when [T3 Code can show its limits](docs/usage-sources.md#t3-code), else it counts as neutral; `--exclude-subscription` takes its name.
 - **`pools`** (optional, at the top level) sets per-pool limits. `near_limit` is the share of a window that counts as near the limit (default 0.9). `max_age_s` is how old a cached usage reading may be before a pick reads that pool again (default 900, the most: no reading is kept longer than 15 minutes). For a pool that one job can drain:
 
   ```json

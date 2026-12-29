@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from .pace import SubscriptionUsage, Window, age_text, doubt, seen_at
-from .routes import Routes, routed_pools
+from .routes import Routes, account_instances, routed_pools
 from .usage_sources import (LOGIN_OFF, USAGE_TTL_S, _parse_iso, _unknown, cached_usage, max_ages, read_all,
                             window_name, with_pool_settings)
 
@@ -191,7 +191,8 @@ def current_usage(data: Path, routes: Routes, now: float, refresh: bool = False,
 
     def read(names: Set[str]) -> Dict[str, SubscriptionUsage]:
         return cached_usage(data / "usage.json", now, names, refresh=refresh, max_age_by_pool=ages, key=routes.logins,
-                            reader=partial(read_all, logins=routes.logins))
+                            reader=partial(read_all, logins=routes.logins,
+                                           accounts=account_instances(routes)))
 
     usage = dict((own or read)(set(routed)))
     for pool in dict.fromkeys(p for pools in routed.values() for p in pools if p in host):

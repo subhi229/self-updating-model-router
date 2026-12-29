@@ -110,13 +110,6 @@ class ParseIsoTest(unittest.TestCase):
                            ("2026-12-12T10:00:00.123456789Z", 0.123456), ("2026-12-12T10:00:00.250Z", 0.25)):
             self.assertAlmostEqual(us._parse_iso(text), whole + frac, places=5, msg=text)
 
-class UnsupportedTest(unittest.TestCase):
-    def test_cursor_unsupported(self):
-        u = us.read_cursor(1.0)
-        self.assertEqual(u.status, "unknown")
-        self.assertTrue(u.detail.startswith("not supported:"))
-
-
 class LoginGateTest(unittest.TestCase):
     """Reading Claude, OpenCode Go or Antigravity usage opens a saved login, so each needs the user's permission."""
 
